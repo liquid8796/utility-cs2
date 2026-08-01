@@ -1,0 +1,82 @@
+<UserControl x:Class="CS2Utility.Views.AboutView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel MaxWidth="920" HorizontalAlignment="Left" Margin="0,8,12,24">
+
+            <TextBlock Style="{StaticResource H1}" Text="Giới thiệu" />
+            <TextBlock Style="{StaticResource Body}" Margin="0,6,0,20">
+                <Run Text="CS2 Utility v" /><Run Text="{Binding Version, Mode=OneWay}" />
+                <Run Text=" — bộ công cụ tối ưu hiệu năng và movement cho Counter-Strike 2 trên Windows 10/11." />
+            </TextBlock>
+
+            <!-- ===== DETECTION ===== -->
+            <Border Style="{StaticResource Card}">
+                <StackPanel>
+                    <TextBlock Style="{StaticResource H2}" Text="Đường dẫn phát hiện được" />
+                    <Grid Margin="0,12,0,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="160" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+
+                        <TextBlock Style="{StaticResource Body}" Text="Steam:" />
+                        <TextBlock Grid.Column="1" Style="{StaticResource Body}"
+                                   FontFamily="{StaticResource Font.Mono}" FontSize="12"
+                                   Text="{Binding Context.Installation.SteamRoot, FallbackValue=—, TargetNullValue=—}" />
+
+                        <TextBlock Grid.Row="1" Style="{StaticResource Body}" Text="CS2:" Margin="0,6,0,0" />
+                        <TextBlock Grid.Row="1" Grid.Column="1" Style="{StaticResource Body}" Margin="0,6,0,0"
+                                   FontFamily="{StaticResource Font.Mono}" FontSize="12"
+                                   Text="{Binding Context.Installation.GameRoot, FallbackValue=—, TargetNullValue=—}" />
+
+                        <TextBlock Grid.Row="2" Style="{StaticResource Body}" Text="Thư mục cfg:" Margin="0,6,0,0" />
+                        <TextBlock Grid.Row="2" Grid.Column="1" Style="{StaticResource Body}" Margin="0,6,0,0"
+                                   FontFamily="{StaticResource Font.Mono}" FontSize="12"
+                                   Text="{Binding Context.Installation.CfgFolder, FallbackValue=—, TargetNullValue=—}" />
+
+                        <TextBlock Grid.Row="3" Style="{StaticResource Body}" Text="Video profile:" Margin="0,6,0,0" />
+                        <TextBlock Grid.Row="3" Grid.Column="1" Style="{StaticResource Body}" Margin="0,6,0,0">
+                            <Run Text="{Binding Context.VideoProfileCount, Mode=OneWay}" />
+                            <Run Text=" tài khoản Steam có cs2_video.txt" />
+                        </TextBlock>
+                    </Grid>
+                    <WrapPanel Margin="0,14,0,0">
+                        <Button Style="{StaticResource GhostButton}"
+                                Content="Quét lại"
+                                Command="{Binding Context.RescanCommand}"
+                                Margin="0,0,10,0" />
+                        <Button Style="{StaticResource GhostButton}"
+                                Content="Mở thư mục cfg"
+                                Command="{Binding OpenCfgFolderCommand}" />
+                    </WrapPanel>
+                </StackPanel>
+            </Border>
+
+            <!-- ===== SAFETY ===== -->
+            <Border Style="{StaticResource Card}" Margin="0,14,0,0">
+                <StackPanel>
+                    <TextBlock Style="{StaticResource H2}" Text="Cam kết an toàn" />
+                    <TextBlock Style="{StaticResource Body}" Margin="0,6,0,0"
+                               Text="• Tool chỉ đọc/ghi các file config mà Valve chính thức hỗ trợ (autoexec.cfg, cs2_video.txt).&#x0a;• Không inject, không đọc/ghi bộ nhớ game, không giả lập phím — không có gì để anti-cheat phát hiện.&#x0a;• Mọi file được backup tự động (.bak kèm thời gian) trước khi ghi.&#x0a;• Muốn gỡ? Xoá section có marker CS2Utility trong autoexec.cfg hoặc dùng nút 'Gỡ bind của tool'." />
+                </StackPanel>
+            </Border>
+
+            <!-- ===== TIPS ===== -->
+            <Border Style="{StaticResource Card}" Margin="0,14,0,0">
+                <StackPanel>
+                    <TextBlock Style="{StaticResource H2}" Text="Mẹo thêm cho máy yếu" />
+                    <TextBlock Style="{StaticResource Body}" Margin="0,6,0,0"
+                               Text="• Trong game: bật FidelityFX Super Resolution (FSR) mức Performance nếu cần thêm FPS — hình mờ hơn nhưng GPU nhẹ hẳn.&#x0a;• NVIDIA Control Panel: Low Latency Mode = Ultra, Power Management = Prefer Maximum Performance.&#x0a;• Đóng browser/Discord overlay khi chơi; overlay chiếm 5–10% GPU.&#x0a;• Vệ sinh quạt tản nhiệt định kỳ — GPU mát thì boost clock ổn định, FPS đều hơn." />
+                </StackPanel>
+            </Border>
+
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

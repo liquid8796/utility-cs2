@@ -1,0 +1,25 @@
+<Application x:Class="CS2Utility.App"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:vm="clr-namespace:CS2Utility.ViewModels"
+             xmlns:views="clr-namespace:CS2Utility.Views"
+             ShutdownMode="OnMainWindowClose">
+    <Application.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ResourceDictionary Source="Themes/Theme.xaml" />
+            </ResourceDictionary.MergedDictionaries>
+
+            <!-- ViewModel-first navigation: mỗi ViewModel tự map sang View của nó -->
+            <DataTemplate DataType="{x:Type vm:PerformanceViewModel}">
+                <views:PerformanceView />
+            </DataTemplate>
+            <DataTemplate DataType="{x:Type vm:BhopViewModel}">
+                <views:BhopView />
+            </DataTemplate>
+            <DataTemplate DataType="{x:Type vm:AboutViewModel}">
+                <views:AboutView />
+            </DataTemplate>
+        </ResourceDictionary>
+    </Application.Resources>
+</Application>

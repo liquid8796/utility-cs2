@@ -1,0 +1,87 @@
+<UserControl x:Class="CS2Utility.Views.BhopView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel MaxWidth="920" HorizontalAlignment="Left" Margin="0,8,12,24">
+
+            <TextBlock Style="{StaticResource H1}" Text="Bunny hop chuẩn pro" />
+            <TextBlock Style="{StaticResource Body}" Margin="0,6,0,20"
+                       Text="Các pro như donk hay s1mple bhop bằng cách bind nhảy vào con lăn chuột — cuộn để 'bắt' đúng khung hình chạm đất. Tab này tạo đúng bộ bind đó bằng lệnh bind chính thức của CS2." />
+
+            <!-- ===== BINDS ===== -->
+            <Border Style="{StaticResource Card}" Margin="0,14,0,0">
+                <StackPanel>
+                    <TextBlock Style="{StaticResource H2}" Text="Chọn phím nhảy (hotkey)" />
+                    <StackPanel Margin="0,12,0,0">
+                        <CheckBox Style="{StaticResource ToggleSwitch}"
+                                  IsChecked="{Binding BindWheelDown}"
+                                  Content="Con lăn xuống (mwheeldown) → nhảy — khuyên dùng, giống đa số pro"
+                                  Margin="0,0,0,12" />
+                        <CheckBox Style="{StaticResource ToggleSwitch}"
+                                  IsChecked="{Binding BindWheelUp}"
+                                  Content="Con lăn lên (mwheelup) → nhảy"
+                                  Margin="0,0,0,12" />
+                        <CheckBox Style="{StaticResource ToggleSwitch}"
+                                  IsChecked="{Binding KeepSpace}"
+                                  Content="Giữ phím Space → nhảy (như mặc định)"
+                                  Margin="0,0,0,12" />
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <CheckBox Style="{StaticResource ToggleSwitch}"
+                                      IsChecked="{Binding UseExtraKey}"
+                                      Content="Thêm phím phụ tuỳ chọn" />
+                            <ComboBox Grid.Column="1"
+                                      Width="110"
+                                      ItemsSource="{Binding ExtraKeyOptions}"
+                                      SelectedItem="{Binding SelectedExtraKey}"
+                                      IsEnabled="{Binding UseExtraKey}" />
+                        </Grid>
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+
+            <!-- ===== PRACTICE MODE ===== -->
+            <Border Style="{StaticResource Card}" Margin="0,14,0,0">
+                <StackPanel>
+                    <TextBlock Style="{StaticResource H2}" Text="Chế độ luyện tập (offline / server riêng)" />
+                    <TextBlock Style="{StaticResource Body}" Margin="0,6,0,12"
+                               Text="Tạo file cs2utility_practice.cfg bật auto bhop CỦA SERVER (sv_autobunnyhopping) để luyện cảm giác nhịp nhảy. Chỉ hoạt động khi bạn là chủ server — vào Practice, mở console và gõ: exec cs2utility_practice. Không có tác dụng (và không vi phạm gì) trong matchmaking." />
+                    <CheckBox Style="{StaticResource ToggleSwitch}"
+                              IsChecked="{Binding WritePracticeConfig}"
+                              Content="Ghi kèm file luyện tập cs2utility_practice.cfg" />
+                </StackPanel>
+            </Border>
+
+            <!-- ===== PREVIEW + APPLY ===== -->
+            <Border Style="{StaticResource Card}" Margin="0,14,0,0">
+                <StackPanel>
+                    <TextBlock Style="{StaticResource H2}" Text="Xem trước &amp; áp dụng" />
+                    <TextBox Style="{StaticResource CodeBox}"
+                             MinHeight="120" MaxHeight="260"
+                             Margin="0,12,0,12"
+                             Text="{Binding ConfigPreview, Mode=OneWay}" />
+                    <WrapPanel>
+                        <Button Style="{StaticResource AccentButton}"
+                                Content="Ghi vào autoexec.cfg"
+                                Command="{Binding ApplyCommand}"
+                                Margin="0,0,10,8" />
+                        <Button Style="{StaticResource GhostButton}"
+                                Content="Gỡ bind của tool"
+                                Command="{Binding RemoveBindsCommand}"
+                                Margin="0,0,10,8" />
+                    </WrapPanel>
+                    <Border Style="{StaticResource StatusBanner}">
+                        <TextBlock Text="{Binding StatusMessage}"
+                                   Foreground="{StaticResource Brush.Text}"
+                                   FontSize="12.5"
+                                   TextWrapping="Wrap" />
+                    </Border>
+                </StackPanel>
+            </Border>
+
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

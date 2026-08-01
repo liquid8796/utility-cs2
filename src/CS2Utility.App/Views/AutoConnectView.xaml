@@ -286,7 +286,7 @@
                                                Text="{Binding AttemptTimeoutSeconds, StringFormat={}{0:0} giây}" />
                                 </Grid>
                                 <Slider Style="{StaticResource ValueSlider}"
-                                        Minimum="15" Maximum="180"
+                                        Minimum="5" Maximum="180"
                                         TickFrequency="5" IsSnapToTickEnabled="True"
                                         IsEnabled="{Binding IsIdle}"
                                         Value="{Binding AttemptTimeoutSeconds}" />

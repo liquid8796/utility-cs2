@@ -22,10 +22,16 @@ internal sealed class AutoConnectSession : IAsyncDisposable
     private const string SentinelEnd = "__CS2U_STATUS_END__";
     private const string SentinelSync = "__CS2U_SYNC__";
 
+    /// <summary>Mốc đánh dấu "từ đây trở đi là output của lượt thử hiện tại".</summary>
+    private const string SentinelAttempt = "__CS2U_ATTEMPT__";
+
     private static readonly TimeSpan LineWait = TimeSpan.FromMilliseconds(500);
     private static readonly TimeSpan SyncTimeout = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan ProbeTimeout = TimeSpan.FromSeconds(4);
     private static readonly TimeSpan FailGrace = TimeSpan.FromSeconds(3);
+
+    /// <summary>Chờ mốc sentinel bao lâu trước khi coi như nó đã thất lạc.</summary>
+    private static readonly TimeSpan SentinelWait = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan ProgressExtension = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan AttemptHardCap = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan FirstProbeDelay = TimeSpan.FromSeconds(8);
@@ -53,6 +59,9 @@ internal sealed class AutoConnectSession : IAsyncDisposable
     private AutoConnectPhase _phase = AutoConnectPhase.Preparing;
     private int _attempt;
     private bool _sawGameOutput;
+
+    /// <summary>Console có vọng lệnh về không — quyết định có dùng được mốc sentinel hay phải chờ theo thời gian.</summary>
+    private bool _consoleEchoes;
 
     public AutoConnectSession(
         AutoConnectOptions options,
@@ -238,15 +247,22 @@ internal sealed class AutoConnectSession : IAsyncDisposable
         }
 
         var start = _clock.Elapsed;
-        var graceEnd = start + FailGrace;                 // bỏ qua lỗi 3s đầu (tàn dư lần trước)
         var deadline = start + _options.AttemptTimeout;
         var hardCap = start + AttemptHardCap;             // trần tuyệt đối, kể cả khi đang tải map
         var nextProbe = start + FirstProbeDelay;
         var outputCheck = start + OutputCheckDelay;
         var outputChecked = false;
 
+        // Console vọng lệnh → dùng mốc sentinel để tách sạch output lượt này khỏi tàn dư
+        // lượt trước. Không vọng (netcon câm, chế độ steam đọc console.log) → lùi về cách
+        // cũ: bỏ qua lỗi trong vài giây đầu.
+        var useSentinel = _consoleEchoes && _mode != AutoConnectMode.Steam;
+        var attemptStarted = !useSentinel;
+        var graceEnd = start + FailGrace;
+
         var inProbe = false;
         var extensionLogged = false;
+        var sawOwnConnect = false;
         var probeLines = new List<string>();
 
         while (true)
@@ -258,6 +274,14 @@ internal sealed class AutoConnectSession : IAsyncDisposable
             {
                 Log(AutoConnectLogLevel.Warning, "Chờ quá lâu không thấy phản hồi — gửi lại connect.");
                 return false;
+            }
+
+            if (!attemptStarted && now >= start + SentinelWait)
+            {
+                // Mốc thất lạc (console nuốt echo, gói rơi) — lùi về cách chờ theo thời
+                // gian thay vì bỏ phí trọn thời gian chờ của lượt này.
+                attemptStarted = true;
+                useSentinel = false;
             }
 
             if (_mode != AutoConnectMode.Steam && _transport is null)
@@ -289,6 +313,13 @@ internal sealed class AutoConnectSession : IAsyncDisposable
             var line = await NextLineAsync(LineWait, countsAsGameOutput: true, cancellationToken).ConfigureAwait(false);
             if (line is null)
             {
+                continue;
+            }
+
+            if (!attemptStarted)
+            {
+                // Vẫn đang xả tàn dư của lượt trước; chỉ mốc sentinel mới mở màn lượt này.
+                attemptStarted = line.Contains(SentinelAttempt, StringComparison.Ordinal);
                 continue;
             }
 
@@ -324,12 +355,24 @@ internal sealed class AutoConnectSession : IAsyncDisposable
                 case ConsoleLineKind.Success:
                     return true;
 
-                case ConsoleLineKind.Failure when _clock.Elapsed > graceEnd:
+                // Có sentinel thì mọi lỗi thấy được đều thuộc lượt này ⇒ xử lý ngay.
+                // Không có sentinel mới phải dùng cửa sổ thời gian để né tàn dư.
+                case ConsoleLineKind.Failure when useSentinel || _clock.Elapsed > graceEnd:
                     Log(AutoConnectLogLevel.Warning, $"Kết nối thất bại: {line.Trim()}");
                     return false;
 
                 case ConsoleLineKind.Progress:
-                    // Đang tải map / tải nội dung — nới deadline thêm 30s.
+                    // Console CS2 ở menu vẫn đều đặn in ra dòng khớp mẫu progress chung
+                    // ("loading", "connected to" của Steam). Nếu gia hạn theo mọi dòng đó
+                    // thì lượt thử bị kéo dài tới trần 5 phút dù server đã im từ lâu.
+                    // Chỉ gia hạn khi thấy dấu hiệu gắn với đúng server đang nhắm, hoặc
+                    // dấu hiệu tải map không thể nhầm với tiếng ồn ở menu.
+                    if (!sawOwnConnect && !ConsoleLineClassifier.IsConnectionProgress(line, _options.Server.Host))
+                    {
+                        break;
+                    }
+
+                    sawOwnConnect = true;
                     var extended = _clock.Elapsed + ProgressExtension;
                     if (extended > deadline)
                     {
@@ -501,6 +544,7 @@ internal sealed class AutoConnectSession : IAsyncDisposable
         }
 
         _transport = transport;
+        _consoleEchoes = false;
 
         bool synced;
         try
@@ -513,6 +557,7 @@ internal sealed class AutoConnectSession : IAsyncDisposable
             return false;
         }
 
+        _consoleEchoes = synced;
         Log(
             AutoConnectLogLevel.Success,
             $"Đã nối console qua {transport.Name} (cổng {port})" + (synced ? "." : " — console không vọng lại."));
@@ -599,6 +644,12 @@ internal sealed class AutoConnectSession : IAsyncDisposable
             await SendAsync($"password \"{SanitizeForConsole(_options.Password)}\"", cancellationToken)
                 .ConfigureAwait(false);
         }
+
+        // Mốc phân cách: mọi thứ console in ra TRƯỚC dòng này đều là tàn dư của lượt
+        // trước (kể cả thông báo rớt do chính lệnh disconnect ở trên sinh ra). Nhờ vậy
+        // lỗi từ chối của lượt hiện tại được xử lý ngay lập tức, không phải chờ hết
+        // một cửa sổ thời gian đoán mò.
+        await SendAsync($"echo {SentinelAttempt}", cancellationToken).ConfigureAwait(false);
 
         return await SendAsync($"connect {Server}", cancellationToken).ConfigureAwait(false);
     }

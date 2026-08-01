@@ -57,6 +57,26 @@ public sealed class ConsoleLineClassifierTests
         Assert.Equal(ConsoleLineKind.Success, ConsoleLineClassifier.Classify("SIGNONSTATE_FULL"));
     }
 
+    [Theory]
+    [InlineData("Precache: models/weapons/v_rif_ak47.vmdl")]
+    [InlineData("SignonState_PreSpawn")]
+    [InlineData("Downloading map de_dust2")]
+    [InlineData("SpawnGroup: loading resources")]
+    public void IsConnectionProgress_StrongLoadSignals_AreTrusted(string line) =>
+        Assert.True(ConsoleLineClassifier.IsConnectionProgress(line, "103.90.1.5"));
+
+    [Theory]
+    [InlineData("Loading addons: none")]
+    [InlineData("[SteamNetworkingSockets] Connected to Steam servers")]
+    [InlineData("Connecting to 10.0.0.9:27015...")]
+    public void IsConnectionProgress_IdleMenuChatter_IsNotTrusted(string line) =>
+        // CS2 nhả những dòng này đều đặn ở menu — tin chúng thì lượt thử bị kéo dài vô ích.
+        Assert.False(ConsoleLineClassifier.IsConnectionProgress(line, "103.90.1.5"));
+
+    [Fact]
+    public void IsConnectionProgress_LineNamingTargetServer_IsTrusted() =>
+        Assert.True(ConsoleLineClassifier.IsConnectionProgress("Connecting to 103.90.1.5:27015...", "103.90.1.5"));
+
     [Fact]
     public void LooksLikeInsideServer_StatusOutputWithIp_IsHit()
     {

@@ -287,6 +287,93 @@ public sealed class AutoConnectEngineTests
     }
 
     [Fact]
+    public async Task RunAsync_FailureRejectArrivesImmediately_RetriesWithoutWaitingOutTimeout()
+    {
+        // Server từ chối bằng câu chữ chỉ khớp mẫu Failure (không phải "server full"),
+        // trả lời gần như tức thì. Trước đây cửa sổ "bỏ qua lỗi 3 giây đầu" nuốt mất
+        // dòng này nên lượt thử phải chờ hết AttemptTimeout — 1 lần connect thay vì
+        // nhiều lần. Mốc sentinel phải khiến lỗi được xử lý ngay.
+        await using var server = new FakeVConsoleServer((command, connectCount) => command switch
+        {
+            _ when command.StartsWith("connect ", StringComparison.Ordinal) && connectCount < 3 =>
+                ["Connection failed after 4 retries."],
+            _ when command.StartsWith("connect ", StringComparison.Ordinal) => ["SignonState_Full"],
+            "status" => ["hostname: fake"],
+            _ when command.StartsWith("echo ", StringComparison.Ordinal) => [command[5..]],
+            _ => [],
+        });
+
+        var (progress, _) = Recorder();
+        var engine = new AutoConnectEngine(new NoCs2Locator());
+        var options = OptionsFor(server.Port) with { AttemptTimeout = TimeSpan.FromSeconds(60) };
+
+        // Nếu grace vẫn nuốt lỗi, ba lượt sẽ tốn 180s và test này timeout.
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        var outcome = await engine.RunAsync(options, progress, cts.Token);
+
+        Assert.Equal(AutoConnectOutcome.Joined, outcome);
+        Assert.Equal(3, server.ConnectCount);
+    }
+
+    [Fact]
+    public async Task RunAsync_IdleMenuChatter_DoesNotExtendAttemptDeadline()
+    {
+        // Server im lặng hoàn toàn sau connect, nhưng console vẫn nhả dòng khớp mẫu
+        // progress chung ("loading", "connected to") như CS2 ở menu. Những dòng đó
+        // KHÔNG được phép gia hạn deadline, nếu không lượt thử kéo tới trần 5 phút.
+        await using var server = new FakeVConsoleServer((command, _) => command switch
+        {
+            _ when command.StartsWith("connect ", StringComparison.Ordinal) =>
+                ["Loading addons: none", "[SteamNetworkingSockets] Connected to Steam servers"],
+            "status" => ["hostname: fake"],
+            _ when command.StartsWith("echo ", StringComparison.Ordinal) => [command[5..]],
+            _ => [],
+        });
+
+        var (progress, updates) = Recorder();
+        var engine = new AutoConnectEngine(new NoCs2Locator());
+        var options = OptionsFor(server.Port) with
+        {
+            AttemptTimeout = TimeSpan.FromSeconds(3),
+            RetryDelay = TimeSpan.FromMilliseconds(50),
+            MaxAttempts = 2,
+        };
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        var outcome = await engine.RunAsync(options, progress, cts.Token);
+
+        Assert.Equal(AutoConnectOutcome.MaxAttemptsReached, outcome);
+        Assert.Equal(2, server.ConnectCount);
+        // Không được báo gia hạn: tiếng ồn ở menu không phải tiến trình kết nối.
+        Assert.DoesNotContain(updates, u => u.Entry?.Text.Contains("gia hạn", StringComparison.Ordinal) == true);
+    }
+
+    [Fact]
+    public async Task RunAsync_RealMapLoad_StillExtendsAttemptDeadline()
+    {
+        // Ngược lại với ca trên: dấu hiệu tải map thật (precache/signonstate) phải
+        // giữ được quyền gia hạn, nếu không một lần join hợp lệ sẽ bị cắt ngang.
+        await using var server = new FakeVConsoleServer((command, _) => command switch
+        {
+            _ when command.StartsWith("connect ", StringComparison.Ordinal) =>
+                ["Precache: models/player.vmdl", "SignonState_Full"],
+            "status" => ["hostname: fake"],
+            _ when command.StartsWith("echo ", StringComparison.Ordinal) => [command[5..]],
+            _ => [],
+        });
+
+        var (progress, _) = Recorder();
+        var engine = new AutoConnectEngine(new NoCs2Locator());
+        var options = OptionsFor(server.Port) with { AttemptTimeout = TimeSpan.FromSeconds(3) };
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
+        var outcome = await engine.RunAsync(options, progress, cts.Token);
+
+        Assert.Equal(AutoConnectOutcome.Joined, outcome);
+        Assert.Equal(1, server.ConnectCount);
+    }
+
+    [Fact]
     public async Task RunAsync_ConsoleUnreachable_KeepsRetryingUntilCancelled()
     {
         var (progress, updates) = Recorder();

@@ -107,6 +107,32 @@ public static class ConsoleLineClassifier
     }
 
     /// <summary>
+    /// Các dấu hiệu chỉ xuất hiện khi thật sự đang vào một server: tải map, precache,
+    /// bắt tay signon… Console CS2 ở menu cũng liên tục in ra dòng khớp
+    /// <see cref="ProgressPatterns"/> ("loading", "connected to" của Steam), nên chỉ
+    /// nhóm hẹp này mới đủ tin cậy để gia hạn thời gian chờ.
+    /// </summary>
+    private static readonly string[] StrongProgressPatterns =
+    [
+        "downloading",
+        "spawngroup",
+        "host_activate",
+        "host activate",
+        "precache",
+        "signonstate",
+        "sending client info",
+        "csgo_game_ui_state_loadingscreen",
+    ];
+
+    /// <summary>
+    /// Dòng này có đáng để gia hạn thời gian chờ của lượt thử không? Chỉ đúng khi nó
+    /// nhắc tới đúng server đang nhắm, hoặc là dấu hiệu tải map không thể nhầm với
+    /// tiếng ồn ở menu.
+    /// </summary>
+    public static bool IsConnectionProgress(string line, string host) =>
+        line.Contains(host, StringComparison.OrdinalIgnoreCase) || ContainsAny(line, StrongProgressPatterns);
+
+    /// <summary>
     /// Output của <c>status</c> có chứa IP server (và không phải dòng "Connecting to…")
     /// nghĩa là ta đang ở trong server — cách nhận biết không phụ thuộc câu chữ của game.
     /// </summary>

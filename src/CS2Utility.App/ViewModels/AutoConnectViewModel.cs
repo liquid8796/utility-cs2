@@ -126,7 +126,7 @@ public partial class AutoConnectViewModel : ObservableObject
         _selectedMode = ModeOptions.FirstOrDefault(option => option.Mode == _settings.Mode) ?? ModeOptions[0];
         _serverInput = _settings.LastServer;
         _retryDelaySeconds = Clamp(_settings.RetryDelaySeconds, 1, 60, 5);
-        _attemptTimeoutSeconds = Clamp(_settings.AttemptTimeoutSeconds, 15, 180, 60);
+        _attemptTimeoutSeconds = Clamp(_settings.AttemptTimeoutSeconds, 5, 180, 60);
         _probeIntervalSeconds = Clamp(_settings.ProbeIntervalSeconds, 5, 60, 12);
         _maxAttempts = Math.Clamp(_settings.MaxAttempts, 0, 500);
         _stayConnected = _settings.StayConnected;

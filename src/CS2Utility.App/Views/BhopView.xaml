@@ -43,18 +43,6 @@
                 </StackPanel>
             </Border>
 
-            <!-- ===== PRACTICE MODE ===== -->
-            <Border Style="{StaticResource Card}" Margin="0,14,0,0">
-                <StackPanel>
-                    <TextBlock Style="{StaticResource H2}" Text="Chế độ luyện tập (offline / server riêng)" />
-                    <TextBlock Style="{StaticResource Body}" Margin="0,6,0,12"
-                               Text="Tạo file cs2utility_practice.cfg bật auto bhop CỦA SERVER (sv_autobunnyhopping) để luyện cảm giác nhịp nhảy. Chỉ hoạt động khi bạn là chủ server — vào Practice, mở console và gõ: exec cs2utility_practice. Không có tác dụng (và không vi phạm gì) trong matchmaking." />
-                    <CheckBox Style="{StaticResource ToggleSwitch}"
-                              IsChecked="{Binding WritePracticeConfig}"
-                              Content="Ghi kèm file luyện tập cs2utility_practice.cfg" />
-                </StackPanel>
-            </Border>
-
             <!-- ===== PREVIEW + APPLY ===== -->
             <Border Style="{StaticResource Card}" Margin="0,14,0,0">
                 <StackPanel>
@@ -62,11 +50,11 @@
                     <TextBox Style="{StaticResource CodeBox}"
                              MinHeight="120" MaxHeight="260"
                              Margin="0,12,0,12"
-                             Text="{Binding ConfigPreview, Mode=OneWay}" />
+                             Text="{Binding BindPreview, Mode=OneWay}" />
                     <WrapPanel>
                         <Button Style="{StaticResource AccentButton}"
                                 Content="Ghi vào autoexec.cfg"
-                                Command="{Binding ApplyCommand}"
+                                Command="{Binding ApplyBindsCommand}"
                                 Margin="0,0,10,8" />
                         <Button Style="{StaticResource GhostButton}"
                                 Content="Gỡ bind của tool"
@@ -79,6 +67,66 @@
                                    FontSize="12.5"
                                    TextWrapping="Wrap" />
                     </Border>
+                </StackPanel>
+            </Border>
+
+            <!-- ===== LỘ TRÌNH LUYỆN TẬP ===== -->
+            <Border Style="{StaticResource Card}" Margin="0,14,0,0">
+                <StackPanel>
+                    <TextBlock Style="{StaticResource H2}" Text="Lộ trình luyện tập 3 giai đoạn" />
+                    <TextBlock Style="{StaticResource Body}" Margin="0,6,0,12"
+                               Text="Mỗi giai đoạn là một file cfg riêng dùng cvar phía SERVER (sv_*) — chỉ có tác dụng khi bạn là chủ server (Practice / map offline), hoàn toàn vô hiệu trong matchmaking. Ghi file rồi vào Practice, mở console và exec từng giai đoạn." />
+
+                    <ItemsControl ItemsSource="{Binding Stages}">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border Background="{StaticResource Brush.CardAlt}"
+                                        BorderBrush="{StaticResource Brush.Border}"
+                                        BorderThickness="1"
+                                        CornerRadius="10"
+                                        Padding="14"
+                                        Margin="0,0,0,10">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel>
+                                            <TextBlock Text="{Binding Name}"
+                                                       FontSize="13.5" FontWeight="SemiBold"
+                                                       Foreground="{StaticResource Brush.Text}" />
+                                            <TextBlock Text="{Binding Goal}"
+                                                       FontSize="12"
+                                                       Foreground="{StaticResource Brush.Accent}"
+                                                       TextWrapping="Wrap"
+                                                       Margin="0,4,12,0" />
+                                            <TextBlock Text="{Binding Description}"
+                                                       Style="{StaticResource Caption}"
+                                                       Margin="0,6,12,0" />
+                                            <TextBlock Text="{Binding ExecCommand}"
+                                                       FontFamily="{StaticResource Font.Mono}"
+                                                       FontSize="11.5"
+                                                       Foreground="{StaticResource Brush.TextMuted}"
+                                                       Margin="0,8,0,0" />
+                                        </StackPanel>
+                                        <Button Grid.Column="1"
+                                                Style="{StaticResource GhostButton}"
+                                                Content="Copy lệnh"
+                                                VerticalAlignment="Top"
+                                                Command="{Binding DataContext.CopyExecCommandCommand,
+                                                                  RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                CommandParameter="{Binding}" />
+                                    </Grid>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+
+                    <Button Style="{StaticResource AccentButton}"
+                            Content="Ghi 3 file luyện tập vào thư mục cfg"
+                            HorizontalAlignment="Left"
+                            Command="{Binding WriteTrainingStagesCommand}"
+                            Margin="0,4,0,0" />
                 </StackPanel>
             </Border>
 

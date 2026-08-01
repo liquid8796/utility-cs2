@@ -13,6 +13,12 @@ namespace CS2Utility.Core.Tests;
 /// </summary>
 internal sealed class FakeVConsoleServer : IAsyncDisposable
 {
+    /// <summary>
+    /// Dòng đặc biệt trong respond: đóng kết nối hiện tại ngay sau các dòng trước đó —
+    /// giả lập CS2 chớp socket VConsole (reject, chuyển map, khởi động lại...).
+    /// </summary>
+    public const string CloseConnection = "\0__CLOSE__";
+
     private readonly TcpListener _listener;
     private readonly CancellationTokenSource _cts = new();
     private readonly Task _accept;
@@ -109,6 +115,11 @@ internal sealed class FakeVConsoleServer : IAsyncDisposable
 
                     foreach (var line in _respond(command, count))
                     {
+                        if (line == CloseConnection)
+                        {
+                            return;   // using đóng client — engine sẽ phải kết nối lại
+                        }
+
                         await stream.WriteAsync(BuildPrint(line + "\n"), cancellationToken);
                     }
                 }

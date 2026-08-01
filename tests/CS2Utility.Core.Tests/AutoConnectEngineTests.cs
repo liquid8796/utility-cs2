@@ -188,6 +188,105 @@ public sealed class AutoConnectEngineTests
     }
 
     [Fact]
+    public async Task RunAsync_Retry_SendsDisconnectBeforeSecondConnect()
+    {
+        await using var server = new FakeVConsoleServer((command, connectCount) => command switch
+        {
+            _ when command.StartsWith("connect ", StringComparison.Ordinal) && connectCount == 1 =>
+                ["Disconnect: NETWORK_DISCONNECT_SERVERFULL"],
+            _ when command.StartsWith("connect ", StringComparison.Ordinal) => ["SignonState_Full"],
+            "status" => ["hostname: fake"],
+            _ when command.StartsWith("echo ", StringComparison.Ordinal) => [command[5..]],
+            _ => [],
+        });
+
+        var (progress, _) = Recorder();
+        var engine = new AutoConnectEngine(new NoCs2Locator());
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var outcome = await engine.RunAsync(OptionsFor(server.Port), progress, cts.Token);
+
+        Assert.Equal(AutoConnectOutcome.Joined, outcome);
+
+        // Trước mỗi lần connect LẠI phải có disconnect — client kẹt ở phiên trước
+        // sẽ nuốt lệnh connect mới và server không bao giờ thấy retry.
+        var commands = server.Received.ToArray();
+        var firstConnect = Array.FindIndex(commands, c => c.StartsWith("connect ", StringComparison.Ordinal));
+        var disconnect = Array.FindIndex(commands, firstConnect + 1, c => c == "disconnect");
+        var secondConnect = Array.FindIndex(commands, firstConnect + 1, c => c.StartsWith("connect ", StringComparison.Ordinal));
+
+        Assert.True(disconnect >= 0, "Phải gửi disconnect trước khi connect lại.");
+        Assert.True(disconnect < secondConnect, "disconnect phải đứng trước lần connect thứ hai.");
+        // Lần connect ĐẦU thì không — nếu người chơi đang ở server khác, tool không được tự ý ngắt.
+        Assert.DoesNotContain(commands[..firstConnect], c => c == "disconnect");
+    }
+
+    [Fact]
+    public async Task RunAsync_ConnectionDropsAfterReject_RetryStillReachesServer()
+    {
+        // Giả lập đúng ca gây kẹt ngoài đời: CS2 chớp socket VConsole ngay sau khi
+        // báo server đầy. Engine phải nối lại và lần connect #2 phải TỚI được server
+        // — trước đây transport rơi + tín hiệu đứt kênh bị xả mất khiến mọi lần thử
+        // sau chỉ quay vòng vô ích, server chỉ thấy đúng một lần connect.
+        await using var server = new FakeVConsoleServer((command, connectCount) => command switch
+        {
+            _ when command.StartsWith("connect ", StringComparison.Ordinal) && connectCount == 1 =>
+                ["Disconnect: NETWORK_DISCONNECT_SERVERFULL", FakeVConsoleServer.CloseConnection],
+            _ when command.StartsWith("connect ", StringComparison.Ordinal) => ["SignonState_Full"],
+            "status" => ["hostname: fake"],
+            _ when command.StartsWith("echo ", StringComparison.Ordinal) => [command[5..]],
+            _ => [],
+        });
+
+        var (progress, _) = Recorder();
+        var engine = new AutoConnectEngine(new NoCs2Locator());
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var outcome = await engine.RunAsync(OptionsFor(server.Port), progress, cts.Token);
+
+        Assert.Equal(AutoConnectOutcome.Joined, outcome);
+        Assert.Equal(2, server.ConnectCount);
+    }
+
+    [Fact]
+    public async Task RunAsync_StayConnected_ProbeMissDetectsSilentDrop()
+    {
+        // Vào server thành công, sau đó bị kick bằng câu chữ không khớp mẫu nào —
+        // trước đây chế độ "ở lại" sẽ giữ chờ vô hạn. Giờ probe status định kỳ
+        // phải phát hiện server biến mất và quay lại vòng retry.
+        await using var server = new FakeVConsoleServer((command, connectCount) => command switch
+        {
+            _ when command.StartsWith("connect ", StringComparison.Ordinal) && connectCount == 1 =>
+                ["SignonState_Full"],
+            _ when command.StartsWith("connect ", StringComparison.Ordinal) => ["Server is full."],
+            // status không bao giờ chứa IP server → mọi probe trong lúc "giữ" đều trượt.
+            "status" => ["hostname: fake", "not connected"],
+            _ when command.StartsWith("echo ", StringComparison.Ordinal) => [command[5..]],
+            _ => [],
+        });
+
+        var (progress, updates) = Recorder();
+        var engine = new AutoConnectEngine(new NoCs2Locator());
+        var options = OptionsFor(server.Port) with
+        {
+            StayConnected = true,
+            ProbeInterval = TimeSpan.FromMilliseconds(250),
+            RetryDelay = TimeSpan.FromMilliseconds(100),
+            MaxAttempts = 2,
+        };
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var outcome = await engine.RunAsync(options, progress, cts.Token);
+
+        // Attempt #1 vào được → giữ → probe trượt 2 lần → vào lại (attempt #2, server đầy)
+        // → chạm giới hạn 2 lần thử → dừng.
+        Assert.Equal(AutoConnectOutcome.MaxAttemptsReached, outcome);
+        Assert.Equal(2, server.ConnectCount);
+        Assert.Contains(updates, u => u.Phase == AutoConnectPhase.Holding);
+        Assert.Contains(updates, u => u.Entry?.Text.Contains("không còn thấy server", StringComparison.Ordinal) == true);
+    }
+
+    [Fact]
     public async Task RunAsync_ConsoleUnreachable_KeepsRetryingUntilCancelled()
     {
         var (progress, updates) = Recorder();

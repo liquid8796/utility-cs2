@@ -167,6 +167,14 @@ internal sealed class AutoConnectSession : IAsyncDisposable
                 return AutoConnectOutcome.MaxAttemptsReached;
             }
 
+            // Một lần send lỗi giữa chừng làm rơi transport, và tín hiệu đứt kênh có thể
+            // đã bị DropTransportAsync xả mất — nếu không nối lại ở đây, mọi lần thử sau
+            // chỉ quay vòng vô ích mà không có lệnh nào tới được game.
+            if (_mode != AutoConnectMode.Steam)
+            {
+                await EnsureConnectedAsync(null, cancellationToken).ConfigureAwait(false);
+            }
+
             bool joined;
             try
             {
@@ -221,6 +229,11 @@ internal sealed class AutoConnectSession : IAsyncDisposable
 
         if (!await SendConnectAsync(cancellationToken).ConfigureAwait(false))
         {
+            if (_mode != AutoConnectMode.Steam)
+            {
+                Log(AutoConnectLogLevel.Warning, "Không gửi được lệnh tới console (mất kênh) — sẽ nối lại rồi thử tiếp.");
+            }
+
             return false;
         }
 
@@ -233,6 +246,7 @@ internal sealed class AutoConnectSession : IAsyncDisposable
         var outputChecked = false;
 
         var inProbe = false;
+        var extensionLogged = false;
         var probeLines = new List<string>();
 
         while (true)
@@ -243,6 +257,14 @@ internal sealed class AutoConnectSession : IAsyncDisposable
             if (now >= deadline || now >= hardCap)
             {
                 Log(AutoConnectLogLevel.Warning, "Chờ quá lâu không thấy phản hồi — gửi lại connect.");
+                return false;
+            }
+
+            if (_mode != AutoConnectMode.Steam && _transport is null)
+            {
+                // Một lệnh gửi giữa lượt (probe/password) đã làm rơi kênh — kết thúc sớm
+                // để vòng ngoài nối lại, thay vì đứng chờ output không bao giờ tới.
+                Log(AutoConnectLogLevel.Warning, "Mất kênh console giữa lượt thử — nối lại rồi thử tiếp.");
                 return false;
             }
 
@@ -312,6 +334,13 @@ internal sealed class AutoConnectSession : IAsyncDisposable
                     if (extended > deadline)
                     {
                         deadline = extended;
+                        if (!extensionLogged && deadline > start + _options.AttemptTimeout)
+                        {
+                            // Chỉ báo một lần mỗi lượt, và chỉ khi đã vượt thời gian chờ gốc —
+                            // để log tự giải thích vì sao lượt thử này kéo dài hơn cấu hình.
+                            extensionLogged = true;
+                            Log(AutoConnectLogLevel.Muted, "Thấy tín hiệu đang kết nối / tải map — gia hạn thời gian chờ.");
+                        }
                     }
 
                     break;
@@ -319,21 +348,79 @@ internal sealed class AutoConnectSession : IAsyncDisposable
         }
     }
 
-    /// <summary>Chế độ "ở lại": bị rớt thì quay lại vòng retry.</summary>
+    /// <summary>
+    /// Số lần liên tiếp <c>status</c> không còn thấy server thì coi là đã rớt —
+    /// hai lần để một output trục trặc đơn lẻ không gây báo rớt oan.
+    /// </summary>
+    private const int HoldingProbeMissLimit = 2;
+
+    /// <summary>
+    /// Chế độ "ở lại": bị rớt thì quay lại vòng retry. Ngoài việc bắt dòng lỗi,
+    /// còn tự probe <c>status</c> định kỳ — server kick bằng câu chữ lạ (không khớp
+    /// mẫu nào) sẽ vẫn bị phát hiện thay vì giữ chờ vô hạn.
+    /// </summary>
     private async Task MonitorAfterJoinAsync(CancellationToken cancellationToken)
     {
         SetPhase(AutoConnectPhase.Holding);
         Log(AutoConnectLogLevel.Info, "Đang giữ kết nối — nếu bị rớt sẽ tự động vào lại.");
 
+        var nextProbe = _clock.Elapsed + _options.ProbeInterval;
+        var inProbe = false;
+        var probeMisses = 0;
+        var probeLines = new List<string>();
+
         while (true)
         {
             cancellationToken.ThrowIfCancellationRequested();
+
+            if (_mode != AutoConnectMode.Steam)
+            {
+                if (_transport is null)
+                {
+                    Log(AutoConnectLogLevel.Warning, "Mất kênh console khi đang giữ kết nối — nối lại rồi vào lại server.");
+                    return;
+                }
+
+                if (_clock.Elapsed >= nextProbe)
+                {
+                    await SendProbeAsync(cancellationToken).ConfigureAwait(false);
+                    nextProbe = _clock.Elapsed + _options.ProbeInterval;
+                }
+            }
 
             var line = await NextLineAsync(TimeSpan.FromSeconds(1), countsAsGameOutput: true, cancellationToken)
                 .ConfigureAwait(false);
             if (line is null)
             {
                 continue;
+            }
+
+            if (line.Contains(SentinelBegin, StringComparison.Ordinal))
+            {
+                inProbe = true;
+                probeLines.Clear();
+                continue;
+            }
+
+            if (line.Contains(SentinelEnd, StringComparison.Ordinal))
+            {
+                inProbe = false;
+                if (ConsoleLineClassifier.LooksLikeInsideServer(probeLines, _options.Server.Host))
+                {
+                    probeMisses = 0;
+                }
+                else if (++probeMisses >= HoldingProbeMissLimit)
+                {
+                    Log(AutoConnectLogLevel.Warning, "status không còn thấy server — có vẻ đã bị rớt, vào lại...");
+                    return;
+                }
+
+                continue;
+            }
+
+            if (inProbe)
+            {
+                probeLines.Add(line);
             }
 
             var kind = ConsoleLineClassifier.Classify(line);
@@ -497,6 +584,14 @@ internal sealed class AutoConnectSession : IAsyncDisposable
         if (_mode == AutoConnectMode.Steam)
         {
             return SteamConnect();
+        }
+
+        if (_attempt > 1)
+        {
+            // Lần thử lại: client có thể còn kẹt ở phiên trước (hộp thoại lỗi, trạng thái
+            // đang-kết-nối dở dang) khiến lệnh connect mới bị nuốt — server sẽ không bao
+            // giờ thấy retry. disconnect đưa client về idle; vô hại khi đang đứng ở menu.
+            await SendAsync("disconnect", cancellationToken).ConfigureAwait(false);
         }
 
         if (_options.Password.Length > 0)

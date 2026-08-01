@@ -2,7 +2,7 @@
 
 Bộ công cụ desktop cho **Counter-Strike 2** trên Windows 10/11 — tối ưu hiệu năng, thiết lập movement và tự động vào server community đang đầy, giao diện WPF dark theme hiện đại.
 
-![.NET 10](https://img.shields.io/badge/.NET-10.0-blueviolet) ![WPF](https://img.shields.io/badge/UI-WPF-blue) ![Tests](https://img.shields.io/badge/tests-68%20passed-brightgreen)
+![.NET 10](https://img.shields.io/badge/.NET-10.0-blueviolet) ![WPF](https://img.shields.io/badge/UI-WPF-blue) ![Tests](https://img.shields.io/badge/tests-71%20passed-brightgreen)
 
 ## Tính năng
 
@@ -27,7 +27,7 @@ Tự động gửi lại `connect <ip>` tới server community đang đầy cho 
 
 - **Thiết lập một lần:** thêm `-vconsole -condebug` vào Steam → chuột phải CS2 → Properties → Launch Options, rồi khởi động lại game (có nút Copy sẵn trong tab).
 - Nhận biết đã vào server bằng hai đường độc lập: bắt chuỗi trong console (`SignonState_Full`, `CSGO_GAME_UI_STATE_INGAME`…) **và** gửi `status` định kỳ rồi so IP — nên vẫn đúng kể cả khi Valve đổi câu chữ.
-- Nới thời gian chờ khi phát hiện đang tải map, bỏ qua lỗi tàn dư 3 giây đầu, tự kết nối lại nếu CS2 khởi động lại giữa chừng.
+- Nới thời gian chờ khi phát hiện đang tải map, bỏ qua lỗi tàn dư 3 giây đầu, tự kết nối lại nếu CS2 khởi động lại giữa chừng. Trước mỗi lần thử lại tool gửi `disconnect` để client không kẹt ở phiên connect trước — bảo đảm retry nào cũng thật sự tới server.
 - Tuỳ chọn: nghỉ giữa hai lần thử, chờ tối đa mỗi lần, nhịp kiểm tra, giới hạn số lần, mật khẩu server, "ở lại" (bị rớt thì tự vào lại), bíp khi vào được.
 - Nhật ký hiển thị theo màu mức độ, tự cuộn, kèm log đầy đủ ghi ra `%LOCALAPPDATA%\CS2Utility\logs\autoconnect.log`.
 - Nhớ server gần đây và mọi tuỳ chọn trong `%APPDATA%\CS2Utility\settings.json`.

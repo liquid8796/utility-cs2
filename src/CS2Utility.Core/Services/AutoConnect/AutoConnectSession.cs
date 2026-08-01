@@ -1,0 +1,833 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Text;
+using System.Threading.Channels;
+using CS2Utility.Core.Abstractions;
+using CS2Utility.Core.Models;
+
+namespace CS2Utility.Core.Services.AutoConnect;
+
+/// <summary>Kênh console tới game đã đứt giữa chừng.</summary>
+internal sealed class ConsoleDisconnectedException() : Exception("Kênh console tới CS2 đã đóng.");
+
+/// <summary>
+/// Một lượt chạy auto connect. Giữ toàn bộ trạng thái thay đổi được của phiên
+/// (kênh đang dùng, số lần thử, hàng đợi console) nên engine bên ngoài không có state.
+/// </summary>
+internal sealed class AutoConnectSession : IAsyncDisposable
+{
+    // Sentinel bao quanh output của `status` để tách chính xác phần cần đọc
+    // khỏi backlog console cũ.
+    private const string SentinelBegin = "__CS2U_STATUS_BEGIN__";
+    private const string SentinelEnd = "__CS2U_STATUS_END__";
+    private const string SentinelSync = "__CS2U_SYNC__";
+
+    private static readonly TimeSpan LineWait = TimeSpan.FromMilliseconds(500);
+    private static readonly TimeSpan SyncTimeout = TimeSpan.FromSeconds(3);
+    private static readonly TimeSpan ProbeTimeout = TimeSpan.FromSeconds(4);
+    private static readonly TimeSpan FailGrace = TimeSpan.FromSeconds(3);
+    private static readonly TimeSpan ProgressExtension = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan AttemptHardCap = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan FirstProbeDelay = TimeSpan.FromSeconds(8);
+    private static readonly TimeSpan OutputCheckDelay = TimeSpan.FromSeconds(20);
+    private static readonly TimeSpan AutoModeConnectTimeout = TimeSpan.FromSeconds(8);
+    private static readonly TimeSpan ReconnectInterval = TimeSpan.FromSeconds(3);
+    private static readonly TimeSpan ConsoleLogWaitInterval = TimeSpan.FromSeconds(3);
+
+    private static readonly UTF8Encoding Utf8WithBom = new(encoderShouldEmitUTF8Identifier: true);
+
+    private readonly AutoConnectOptions _options;
+    private readonly ICs2Locator _locator;
+    private readonly IProgress<AutoConnectUpdate> _progress;
+    private readonly Stopwatch _clock = Stopwatch.StartNew();
+
+    private readonly Channel<ConsoleSignal> _console = Channel.CreateUnbounded<ConsoleSignal>(
+        new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
+
+    private SocketConsoleTransport? _transport;
+    private ConsoleLogTail? _tail;
+    private SteamPopupGuard? _popupGuard;
+    private StreamWriter? _logFile;
+
+    private AutoConnectMode _mode;
+    private AutoConnectPhase _phase = AutoConnectPhase.Preparing;
+    private int _attempt;
+    private bool _sawGameOutput;
+
+    public AutoConnectSession(
+        AutoConnectOptions options,
+        ICs2Locator locator,
+        IProgress<AutoConnectUpdate> progress)
+    {
+        _options = options;
+        _locator = locator;
+        _progress = progress;
+        _mode = options.Mode;
+    }
+
+    private string Server => _options.Server.ToString();
+
+    private string TransportName => _mode == AutoConnectMode.Steam
+        ? "steam"
+        : _transport?.Name ?? string.Empty;
+
+    public async Task<AutoConnectOutcome> RunAsync(CancellationToken cancellationToken)
+    {
+        OpenLogFile();
+        Log(AutoConnectLogLevel.Info, $"Mục tiêu: {Server} — chế độ {ModeText(_options.Mode)}");
+
+        try
+        {
+            var outcome = await ExecuteAsync(cancellationToken).ConfigureAwait(false);
+            SetPhase(outcome == AutoConnectOutcome.Joined ? AutoConnectPhase.Joined : AutoConnectPhase.Failed);
+            return outcome;
+        }
+        catch (OperationCanceledException)
+        {
+            SetPhase(AutoConnectPhase.Stopped);
+            Log(AutoConnectLogLevel.Muted, "Đã dừng theo yêu cầu.");
+            return AutoConnectOutcome.Stopped;
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await DropTransportAsync().ConfigureAwait(false);
+
+        if (_tail is { } tail)
+        {
+            await tail.DisposeAsync().ConfigureAwait(false);
+            _tail = null;
+        }
+
+        if (_popupGuard is { } guard)
+        {
+            await guard.DisposeAsync().ConfigureAwait(false);
+            _popupGuard = null;
+        }
+
+        if (_logFile is { } log)
+        {
+            await log.DisposeAsync().ConfigureAwait(false);
+            _logFile = null;
+        }
+    }
+
+    // ------------------------------------------------------------------ luồng chính
+    private async Task<AutoConnectOutcome> ExecuteAsync(CancellationToken cancellationToken)
+    {
+        if (_mode == AutoConnectMode.Steam)
+        {
+            await SetupSteamModeAsync(cancellationToken).ConfigureAwait(false);
+        }
+        else
+        {
+            if (!string.IsNullOrWhiteSpace(_options.ConsoleLogPath))
+            {
+                StartTail(_options.ConsoleLogPath, cancellationToken);
+            }
+
+            var timeout = _mode == AutoConnectMode.Auto ? AutoModeConnectTimeout : (TimeSpan?)null;
+            if (!await EnsureConnectedAsync(timeout, cancellationToken).ConfigureAwait(false))
+            {
+                Log(
+                    AutoConnectLogLevel.Warning,
+                    $"Không mở được VConsole (cổng {_options.VConsolePort}, cần launch option -vconsole) " +
+                    $"lẫn netcon (cổng {_options.NetconPort}). Chuyển sang chế độ Steam.");
+                await SetupSteamModeAsync(cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                try
+                {
+                    if (await CheckAlreadyConnectedAsync(cancellationToken).ConfigureAwait(false))
+                    {
+                        Log(AutoConnectLogLevel.Success, "Bạn đang ở trong server này rồi!");
+                        if (!_options.StayConnected)
+                        {
+                            return AutoConnectOutcome.Joined;
+                        }
+                    }
+                }
+                catch (ConsoleDisconnectedException)
+                {
+                    await DropTransportAsync().ConfigureAwait(false);
+                    await EnsureConnectedAsync(null, cancellationToken).ConfigureAwait(false);
+                }
+            }
+        }
+
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (_options.MaxAttempts > 0 && _attempt >= _options.MaxAttempts)
+            {
+                Log(AutoConnectLogLevel.Error, $"Đã thử đủ {_attempt} lần (giới hạn đã đặt). Dừng lại.");
+                return AutoConnectOutcome.MaxAttemptsReached;
+            }
+
+            bool joined;
+            try
+            {
+                joined = await RunAttemptAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (ConsoleDisconnectedException)
+            {
+                await DropTransportAsync().ConfigureAwait(false);
+                if (_mode == AutoConnectMode.Steam)
+                {
+                    continue;
+                }
+
+                Log(AutoConnectLogLevel.Warning, "Mất kết nối console (CS2 đóng hoặc khởi động lại?). Đang kết nối lại...");
+                await EnsureConnectedAsync(null, cancellationToken).ConfigureAwait(false);
+                continue;
+            }
+
+            if (joined)
+            {
+                await CelebrateAsync(cancellationToken).ConfigureAwait(false);
+                if (!_options.StayConnected)
+                {
+                    return AutoConnectOutcome.Joined;
+                }
+
+                try
+                {
+                    await MonitorAfterJoinAsync(cancellationToken).ConfigureAwait(false);
+                }
+                catch (ConsoleDisconnectedException)
+                {
+                    await DropTransportAsync().ConfigureAwait(false);
+                    await EnsureConnectedAsync(null, cancellationToken).ConfigureAwait(false);
+                }
+            }
+            else
+            {
+                SetPhase(AutoConnectPhase.Waiting);
+                Log(AutoConnectLogLevel.Muted, $"Thử lại sau {_options.RetryDelay.TotalSeconds:0.#}s...");
+                await Task.Delay(_options.RetryDelay, cancellationToken).ConfigureAwait(false);
+            }
+        }
+    }
+
+    /// <summary>Gửi connect rồi theo dõi kết quả. True = đã vào được server.</summary>
+    private async Task<bool> RunAttemptAsync(CancellationToken cancellationToken)
+    {
+        _attempt++;
+        SetPhase(AutoConnectPhase.Attempting);
+        Log(AutoConnectLogLevel.Info, $"Lần thử #{_attempt}: connect {Server}");
+
+        if (!await SendConnectAsync(cancellationToken).ConfigureAwait(false))
+        {
+            return false;
+        }
+
+        var start = _clock.Elapsed;
+        var graceEnd = start + FailGrace;                 // bỏ qua lỗi 3s đầu (tàn dư lần trước)
+        var deadline = start + _options.AttemptTimeout;
+        var hardCap = start + AttemptHardCap;             // trần tuyệt đối, kể cả khi đang tải map
+        var nextProbe = start + FirstProbeDelay;
+        var outputCheck = start + OutputCheckDelay;
+        var outputChecked = false;
+
+        var inProbe = false;
+        var probeLines = new List<string>();
+
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var now = _clock.Elapsed;
+
+            if (now >= deadline || now >= hardCap)
+            {
+                Log(AutoConnectLogLevel.Warning, "Chờ quá lâu không thấy phản hồi — gửi lại connect.");
+                return false;
+            }
+
+            if (_mode != AutoConnectMode.Steam)
+            {
+                if (now >= nextProbe)
+                {
+                    await SendProbeAsync(cancellationToken).ConfigureAwait(false);
+                    nextProbe = now + _options.ProbeInterval;
+                }
+
+                if (!outputChecked && now >= outputCheck)
+                {
+                    outputChecked = true;
+                    if (!_sawGameOutput)
+                    {
+                        MaybeStartTailFallback(cancellationToken);
+                    }
+                }
+            }
+
+            var line = await NextLineAsync(LineWait, countsAsGameOutput: true, cancellationToken).ConfigureAwait(false);
+            if (line is null)
+            {
+                continue;
+            }
+
+            if (line.Contains(SentinelBegin, StringComparison.Ordinal))
+            {
+                inProbe = true;
+                probeLines.Clear();
+                continue;
+            }
+
+            if (line.Contains(SentinelEnd, StringComparison.Ordinal))
+            {
+                inProbe = false;
+                if (ConsoleLineClassifier.LooksLikeInsideServer(probeLines, _options.Server.Host))
+                {
+                    return true;
+                }
+
+                continue;
+            }
+
+            if (inProbe)
+            {
+                probeLines.Add(line);
+            }
+
+            switch (ConsoleLineClassifier.Classify(line))
+            {
+                case ConsoleLineKind.ServerFull:
+                    Log(AutoConnectLogLevel.Warning, $"Server đang ĐẦY: {line.Trim()}");
+                    return false;
+
+                case ConsoleLineKind.Success:
+                    return true;
+
+                case ConsoleLineKind.Failure when _clock.Elapsed > graceEnd:
+                    Log(AutoConnectLogLevel.Warning, $"Kết nối thất bại: {line.Trim()}");
+                    return false;
+
+                case ConsoleLineKind.Progress:
+                    // Đang tải map / tải nội dung — nới deadline thêm 30s.
+                    var extended = _clock.Elapsed + ProgressExtension;
+                    if (extended > deadline)
+                    {
+                        deadline = extended;
+                    }
+
+                    break;
+            }
+        }
+    }
+
+    /// <summary>Chế độ "ở lại": bị rớt thì quay lại vòng retry.</summary>
+    private async Task MonitorAfterJoinAsync(CancellationToken cancellationToken)
+    {
+        SetPhase(AutoConnectPhase.Holding);
+        Log(AutoConnectLogLevel.Info, "Đang giữ kết nối — nếu bị rớt sẽ tự động vào lại.");
+
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            var line = await NextLineAsync(TimeSpan.FromSeconds(1), countsAsGameOutput: true, cancellationToken)
+                .ConfigureAwait(false);
+            if (line is null)
+            {
+                continue;
+            }
+
+            var kind = ConsoleLineClassifier.Classify(line);
+            if (kind is ConsoleLineKind.ServerFull or ConsoleLineKind.Failure)
+            {
+                Log(AutoConnectLogLevel.Warning, $"Bị rớt khỏi server: {line.Trim()}");
+                return;
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ kênh tới game
+    private async Task<bool> EnsureConnectedAsync(TimeSpan? timeout, CancellationToken cancellationToken)
+    {
+        if (_transport is not null)
+        {
+            return true;
+        }
+
+        var kinds = _mode switch
+        {
+            AutoConnectMode.Auto => new[] { AutoConnectMode.VConsole, AutoConnectMode.Netcon },
+            AutoConnectMode.VConsole => [AutoConnectMode.VConsole],
+            AutoConnectMode.Netcon => [AutoConnectMode.Netcon],
+            _ => [],
+        };
+
+        if (kinds.Length == 0)
+        {
+            return false;
+        }
+
+        SetPhase(AutoConnectPhase.Preparing);
+        var start = _clock.Elapsed;
+        var announced = false;
+
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            foreach (var kind in kinds)
+            {
+                if (await TryConnectAsync(kind, cancellationToken).ConfigureAwait(false))
+                {
+                    return true;
+                }
+            }
+
+            if (timeout is { } limit && _clock.Elapsed - start >= limit)
+            {
+                return false;
+            }
+
+            if (!announced)
+            {
+                announced = true;
+                Log(
+                    AutoConnectLogLevel.Warning,
+                    $"Chưa mở được console của CS2 (cổng {_options.VConsolePort}). " +
+                    "Hãy chắc chắn CS2 đang chạy với launch option -vconsole. Đang thử lại mỗi 3 giây...");
+            }
+
+            await Task.Delay(ReconnectInterval, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private async Task<bool> TryConnectAsync(AutoConnectMode kind, CancellationToken cancellationToken)
+    {
+        var port = kind == AutoConnectMode.VConsole ? _options.VConsolePort : _options.NetconPort;
+        SocketConsoleTransport transport = kind == AutoConnectMode.VConsole
+            ? new VConsoleTransport(_console.Writer)
+            : new NetconTransport(_console.Writer);
+
+        if (!await transport.TryConnectAsync(port, cancellationToken).ConfigureAwait(false))
+        {
+            await transport.DisposeAsync().ConfigureAwait(false);
+            return false;
+        }
+
+        _transport = transport;
+
+        bool synced;
+        try
+        {
+            synced = await SyncConsoleAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (ConsoleDisconnectedException)
+        {
+            await DropTransportAsync().ConfigureAwait(false);
+            return false;
+        }
+
+        Log(
+            AutoConnectLogLevel.Success,
+            $"Đã nối console qua {transport.Name} (cổng {port})" + (synced ? "." : " — console không vọng lại."));
+
+        if (!synced && kind == AutoConnectMode.Netcon)
+        {
+            // netcon có thể không mirror output — bật đọc console.log ngay.
+            MaybeStartTailFallback(cancellationToken);
+        }
+
+        return true;
+    }
+
+    /// <summary>Gửi echo mốc và bỏ hết backlog console cũ cho tới khi thấy mốc đó.</summary>
+    private async Task<bool> SyncConsoleAsync(CancellationToken cancellationToken)
+    {
+        await SendAsync($"echo {SentinelSync}", cancellationToken).ConfigureAwait(false);
+
+        var deadline = _clock.Elapsed + SyncTimeout;
+        while (_clock.Elapsed < deadline)
+        {
+            var line = await NextLineAsync(TimeSpan.FromMilliseconds(300), countsAsGameOutput: false, cancellationToken)
+                .ConfigureAwait(false);
+            if (line is not null && line.Contains(SentinelSync, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private async Task DropTransportAsync()
+    {
+        if (_transport is { } transport)
+        {
+            _transport = null;
+            await transport.DisposeAsync().ConfigureAwait(false);
+        }
+
+        // Xả tín hiệu đứt kết nối còn tồn đọng để lần chạy sau không bị ném nhầm.
+        while (_console.Reader.TryRead(out var signal))
+        {
+            if (!signal.IsDisconnected && signal.Line is { } line)
+            {
+                LogGameLine(line);
+            }
+        }
+    }
+
+    private async Task<bool> SendAsync(string command, CancellationToken cancellationToken)
+    {
+        if (_transport is not { } transport)
+        {
+            return false;
+        }
+
+        if (await transport.SendAsync(command, cancellationToken).ConfigureAwait(false))
+        {
+            return true;
+        }
+
+        await DropTransportAsync().ConfigureAwait(false);
+        return false;
+    }
+
+    private async Task<bool> SendConnectAsync(CancellationToken cancellationToken)
+    {
+        if (_mode == AutoConnectMode.Steam)
+        {
+            return SteamConnect();
+        }
+
+        if (_options.Password.Length > 0)
+        {
+            await SendAsync($"password \"{SanitizeForConsole(_options.Password)}\"", cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        return await SendAsync($"connect {Server}", cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task SendProbeAsync(CancellationToken cancellationToken)
+    {
+        await SendAsync($"echo {SentinelBegin}", cancellationToken).ConfigureAwait(false);
+        await SendAsync("status", cancellationToken).ConfigureAwait(false);
+        await SendAsync($"echo {SentinelEnd}", cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Kiểm tra trước lần connect đầu tiên xem có sẵn trong server chưa.</summary>
+    private async Task<bool> CheckAlreadyConnectedAsync(CancellationToken cancellationToken)
+    {
+        await SendProbeAsync(cancellationToken).ConfigureAwait(false);
+
+        var deadline = _clock.Elapsed + ProbeTimeout;
+        var inProbe = false;
+        var probeLines = new List<string>();
+
+        while (_clock.Elapsed < deadline)
+        {
+            var line = await NextLineAsync(LineWait, countsAsGameOutput: true, cancellationToken).ConfigureAwait(false);
+            if (line is null)
+            {
+                continue;
+            }
+
+            if (line.Contains(SentinelBegin, StringComparison.Ordinal))
+            {
+                inProbe = true;
+                probeLines.Clear();
+            }
+            else if (line.Contains(SentinelEnd, StringComparison.Ordinal))
+            {
+                return ConsoleLineClassifier.LooksLikeInsideServer(probeLines, _options.Server.Host);
+            }
+            else if (inProbe)
+            {
+                probeLines.Add(line);
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>Lấy một dòng console; null nếu hết thời gian chờ.</summary>
+    private async Task<string?> NextLineAsync(
+        TimeSpan timeout,
+        bool countsAsGameOutput,
+        CancellationToken cancellationToken)
+    {
+        ConsoleSignal signal;
+        using (var wait = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+        {
+            wait.CancelAfter(timeout);
+            try
+            {
+                signal = await _console.Reader.ReadAsync(wait.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                return null;
+            }
+        }
+
+        if (signal.IsDisconnected)
+        {
+            throw new ConsoleDisconnectedException();
+        }
+
+        if (countsAsGameOutput)
+        {
+            _sawGameOutput = true;
+        }
+
+        LogGameLine(signal.Line!);
+        return signal.Line;
+    }
+
+    // ------------------------------------------------------------------ chế độ steam
+    private async Task SetupSteamModeAsync(CancellationToken cancellationToken)
+    {
+        _mode = AutoConnectMode.Steam;
+        StartPopupGuard(cancellationToken);
+
+        Log(
+            AutoConnectLogLevel.Warning,
+            "Chế độ Steam dùng steam://connect nên Steam sẽ mở hộp thoại 'Game Info' mỗi lần thử. " +
+            (_popupGuard is not null
+                ? "Bộ chắn popup đang bật và sẽ dọn hộ bạn."
+                : "Bộ chắn popup đang TẮT nên hộp thoại sẽ hiện lên.") +
+            " Muốn hoàn toàn không popup: thêm -vconsole vào Launch Options rồi khởi động lại CS2.");
+
+        var path = _options.ConsoleLogPath;
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+        {
+            path = ConsoleLogLocator.BestGuess(_locator);
+        }
+
+        if (path is null)
+        {
+            Log(AutoConnectLogLevel.Error, "Không tìm thấy thư mục CS2 để đọc console.log. Hãy quét lại ở tab Giới thiệu.");
+            return;
+        }
+
+        if (!File.Exists(path))
+        {
+            Log(
+                AutoConnectLogLevel.Warning,
+                "Chưa thấy console.log. Thêm -condebug vào Launch Options của CS2 (giữ nguyên các tuỳ chọn cũ) " +
+                "rồi KHỞI ĐỘNG LẠI game — tool sẽ tự tiếp tục ngay khi file xuất hiện.");
+
+            while (!File.Exists(path))
+            {
+                await Task.Delay(ConsoleLogWaitInterval, cancellationToken).ConfigureAwait(false);
+                if (string.IsNullOrWhiteSpace(_options.ConsoleLogPath) &&
+                    ConsoleLogLocator.FindExisting(_locator) is { } discovered)
+                {
+                    path = discovered;
+                    break;
+                }
+            }
+        }
+
+        StartTail(path, cancellationToken);
+    }
+
+    private bool SteamConnect()
+    {
+        var url = $"steam://connect/{Server}";
+        if (_options.Password.Length > 0)
+        {
+            url += "/" + Uri.EscapeDataString(_options.Password);
+        }
+
+        _popupGuard?.Arm();   // phải arm TRƯỚC khi Steam kịp vẽ gì
+
+        try
+        {
+            using var process = Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+            return true;
+        }
+        catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or FileNotFoundException)
+        {
+            Log(AutoConnectLogLevel.Error, $"Không mở được {url}: {ex.Message}");
+            return false;
+        }
+    }
+
+    private void StartPopupGuard(CancellationToken cancellationToken)
+    {
+        if (_popupGuard is not null || !_options.GuardSteamPopups)
+        {
+            return;
+        }
+
+        _popupGuard = SteamPopupGuard.Start(
+            Server,
+            _options.Server.Host,
+            message => Log(AutoConnectLogLevel.Info, message),
+            cancellationToken);
+    }
+
+    // ------------------------------------------------------------------ console.log
+    private void StartTail(string path, CancellationToken cancellationToken)
+    {
+        if (_tail is not null)
+        {
+            return;
+        }
+
+        try
+        {
+            _tail = ConsoleLogTail.Start(path, _console.Writer, cancellationToken);
+            Log(AutoConnectLogLevel.Info, $"Đang đọc console output từ file: {path}");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Log(AutoConnectLogLevel.Error, $"Không đọc được console.log: {ex.Message}");
+        }
+    }
+
+    /// <summary>Kênh đã nối nhưng không trả về gì — quay sang đọc console.log.</summary>
+    private void MaybeStartTailFallback(CancellationToken cancellationToken)
+    {
+        if (_tail is not null || ConsoleLogLocator.FindExisting(_locator) is not { } path)
+        {
+            return;
+        }
+
+        Log(AutoConnectLogLevel.Warning, "Console không trả về gì qua socket — đọc thêm console.log.");
+        StartTail(path, cancellationToken);
+    }
+
+    // ------------------------------------------------------------------ tiện ích
+    private async Task CelebrateAsync(CancellationToken cancellationToken)
+    {
+        SetPhase(AutoConnectPhase.Joined);
+
+        var elapsed = _clock.Elapsed;
+        Log(
+            AutoConnectLogLevel.Success,
+            $"ĐÃ VÀO SERVER {Server} sau {_attempt} lần thử " +
+            $"({(int)elapsed.TotalMinutes}m{elapsed.Seconds:00}s). GLHF!");
+
+        if (!_options.BeepOnJoin)
+        {
+            return;
+        }
+
+        try
+        {
+            await Task.Run(
+                () =>
+                {
+                    foreach (var frequency in (int[])[660, 880, 1100])
+                    {
+                        Console.Beep(frequency, 180);
+                    }
+                },
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is PlatformNotSupportedException or IOException)
+        {
+            // Máy không có loa PC — bỏ qua, thông báo trên UI là đủ.
+        }
+    }
+
+    private void SetPhase(AutoConnectPhase phase)
+    {
+        _phase = phase;
+        _progress.Report(new AutoConnectUpdate
+        {
+            Phase = phase,
+            Attempt = _attempt,
+            Transport = TransportName,
+        });
+    }
+
+    private void Log(AutoConnectLogLevel level, string message)
+    {
+        var entry = new AutoConnectLogEntry(DateTimeOffset.Now, level, message);
+        WriteToFile($"[{entry.TimeText}] TOOL | {message}");
+
+        _progress.Report(new AutoConnectUpdate
+        {
+            Phase = _phase,
+            Attempt = _attempt,
+            Transport = TransportName,
+            Entry = entry,
+        });
+    }
+
+    private void LogGameLine(string line)
+    {
+        WriteToFile($"[{DateTimeOffset.Now:HH:mm:ss}] CS2  | {line}");
+
+        if (!_options.IncludeGameOutput)
+        {
+            return;
+        }
+
+        _progress.Report(new AutoConnectUpdate
+        {
+            Phase = _phase,
+            Attempt = _attempt,
+            Transport = TransportName,
+            Entry = new AutoConnectLogEntry(DateTimeOffset.Now, AutoConnectLogLevel.Game, line),
+        });
+    }
+
+    private void OpenLogFile()
+    {
+        if (string.IsNullOrWhiteSpace(_options.SessionLogPath))
+        {
+            return;
+        }
+
+        try
+        {
+            var folder = Path.GetDirectoryName(_options.SessionLogPath);
+            if (folder is not null)
+            {
+                Directory.CreateDirectory(folder);
+            }
+
+            // BOM để Notepad và các editor cũ đọc đúng tiếng Việt; StreamWriter chỉ ghi
+            // preamble khi file đang rỗng nên append nhiều lần vẫn an toàn.
+            _logFile = new StreamWriter(_options.SessionLogPath, append: true, Utf8WithBom)
+            {
+                AutoFlush = true,
+            };
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            // Không ghi được log ra file thì vẫn chạy bình thường.
+            _logFile = null;
+        }
+    }
+
+    private void WriteToFile(string line)
+    {
+        try
+        {
+            _logFile?.WriteLine(line);
+        }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+        {
+            _logFile = null;
+        }
+    }
+
+    /// <summary>Bỏ ký tự làm vỡ chuỗi trong console Source (dấu nháy kép, xuống dòng).</summary>
+    private static string SanitizeForConsole(string value) =>
+        value.Replace("\"", string.Empty, StringComparison.Ordinal)
+             .Replace("\r", string.Empty, StringComparison.Ordinal)
+             .Replace("\n", string.Empty, StringComparison.Ordinal);
+
+    private static string ModeText(AutoConnectMode mode) => mode switch
+    {
+        AutoConnectMode.VConsole => "VConsole",
+        AutoConnectMode.Netcon => "netcon",
+        AutoConnectMode.Steam => "Steam",
+        _ => "tự động",
+    };
+}

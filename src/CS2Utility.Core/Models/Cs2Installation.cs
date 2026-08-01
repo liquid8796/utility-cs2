@@ -21,4 +21,7 @@ public sealed record Cs2Installation
     public required IReadOnlyList<string> VideoConfigFiles { get; init; }
 
     public string AutoexecPath => Path.Combine(CfgFolder, "autoexec.cfg");
+
+    /// <summary>File console.log do launch option <c>-condebug</c> sinh ra (…\game\csgo\console.log).</summary>
+    public string ConsoleLogPath => Path.Combine(GameRoot, "game", "csgo", "console.log");
 }

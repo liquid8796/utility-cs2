@@ -1,6 +1,10 @@
 <UserControl x:Class="CS2Utility.Views.PerformanceView"
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             Style="{StaticResource PageRoot}">
+    <UserControl.RenderTransform>
+        <TranslateTransform Y="12" />
+    </UserControl.RenderTransform>
     <ScrollViewer VerticalScrollBarVisibility="Auto">
         <StackPanel MaxWidth="920" HorizontalAlignment="Left" Margin="0,8,12,24">
 

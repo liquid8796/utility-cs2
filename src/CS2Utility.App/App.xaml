@@ -17,6 +17,9 @@
             <DataTemplate DataType="{x:Type vm:BhopViewModel}">
                 <views:BhopView />
             </DataTemplate>
+            <DataTemplate DataType="{x:Type vm:AutoConnectViewModel}">
+                <views:AutoConnectView />
+            </DataTemplate>
             <DataTemplate DataType="{x:Type vm:AboutViewModel}">
                 <views:AboutView />
             </DataTemplate>

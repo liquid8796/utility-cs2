@@ -374,6 +374,91 @@ public sealed class AutoConnectEngineTests
     }
 
     [Fact]
+    public async Task RunAsync_UiStateIngameThenServerFull_DoesNotReportJoined()
+    {
+        // Ca thật người dùng gặp: CS2 nhảy sang trạng thái UI in-game (in ra dòng khớp
+        // mẫu "đã vào") rồi ngay sau đó server đá ra bằng hộp thoại "Server is full."
+        // Tin dòng đầu là tool ăn mừng rồi tắt trong khi người chơi vẫn ở ngoài.
+        var joinedForReal = false;
+
+        await using var server = new FakeVConsoleServer((command, connectCount) =>
+        {
+            if (command.StartsWith("connect ", StringComparison.Ordinal))
+            {
+                if (connectCount >= 3)
+                {
+                    joinedForReal = true;
+                    return ["ChangeGameUIState: CSGO_GAME_UI_STATE_LOADINGSCREEN -> CSGO_GAME_UI_STATE_INGAME"];
+                }
+
+                // Chuyển UI sang in-game TRƯỚC, rồi mới bị từ chối.
+                return
+                [
+                    "ChangeGameUIState: CSGO_GAME_UI_STATE_LOADINGSCREEN -> CSGO_GAME_UI_STATE_INGAME",
+                    "Disconnected: Server is full.",
+                ];
+            }
+
+            if (command == "status")
+            {
+                return joinedForReal
+                    ? ["hostname: fake", $"udp/ip  : {TestHost}:27015", "players : 20 humans"]
+                    : ["hostname: fake", "Not connected to a server."];
+            }
+
+            return command.StartsWith("echo ", StringComparison.Ordinal) ? [command[5..]] : [];
+        });
+
+        var (progress, updates) = Recorder();
+        var engine = new AutoConnectEngine(new NoCs2Locator());
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(40));
+        var outcome = await engine.RunAsync(OptionsFor(server.Port), progress, cts.Token);
+
+        Assert.Equal(AutoConnectOutcome.Joined, outcome);
+        // Phải thử tới lần thứ 3 (lần đầu tiên thật sự vào được), không dừng ở lần 1.
+        Assert.Equal(3, server.ConnectCount);
+        Assert.Contains(updates, u => u.Entry?.Text.Contains("server từ chối", StringComparison.Ordinal) == true);
+    }
+
+    [Fact]
+    public async Task RunAsync_UiStateIngameConfirmedByStatus_ReportsJoinedImmediately()
+    {
+        // Mặt còn lại: khi đã vào thật, status xác nhận có server ⇒ không được chậm trễ
+        // hay bỏ sót — chỉ đúng một lần connect.
+        var inside = false;
+
+        await using var server = new FakeVConsoleServer((command, _) =>
+        {
+            if (command.StartsWith("connect ", StringComparison.Ordinal))
+            {
+                inside = true;
+                return ["ChangeGameUIState: CSGO_GAME_UI_STATE_LOADINGSCREEN -> CSGO_GAME_UI_STATE_INGAME"];
+            }
+
+            if (command == "status")
+            {
+                // Trước lần connect đầu tiên phải báo chưa vào, nếu không engine sẽ
+                // kết luận "đã ở sẵn trong server" và chẳng gửi connect lần nào.
+                return inside
+                    ? ["hostname: fake", $"udp/ip  : {TestHost}:27015", "players : 20 humans"]
+                    : ["hostname: fake", "Not connected to a server."];
+            }
+
+            return command.StartsWith("echo ", StringComparison.Ordinal) ? [command[5..]] : [];
+        });
+
+        var (progress, _) = Recorder();
+        var engine = new AutoConnectEngine(new NoCs2Locator());
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var outcome = await engine.RunAsync(OptionsFor(server.Port), progress, cts.Token);
+
+        Assert.Equal(AutoConnectOutcome.Joined, outcome);
+        Assert.Equal(1, server.ConnectCount);
+    }
+
+    [Fact]
     public async Task RunAsync_ConsoleUnreachable_KeepsRetryingUntilCancelled()
     {
         var (progress, updates) = Recorder();

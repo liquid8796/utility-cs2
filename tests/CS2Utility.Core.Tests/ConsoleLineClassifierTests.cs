@@ -106,4 +106,13 @@ public sealed class ConsoleLineClassifierTests
 
         Assert.False(ConsoleLineClassifier.LooksLikeInsideServer(statusLines, "103.90.1.5"));
     }
+
+    [Theory]
+    [InlineData("RejectConnection: 103.90.1.5:27015 NETWORK_DISCONNECT_SERVERFULL")]
+    [InlineData("Disconnect: 103.90.1.5:27015 Server is full.")]
+    [InlineData("103.90.1.5:27015 server is full")]
+    [InlineData("Kicked from 103.90.1.5:27015 — connection timed out")]
+    public void LooksLikeInsideServer_BadNewsMentioningServer_IsNotHit(string line) =>
+        // Dòng có IP server nhưng là tin xấu — tin nhầm là báo "đã vào" trong khi bị đá ra.
+        Assert.False(ConsoleLineClassifier.LooksLikeInsideServer([line], "103.90.1.5"));
 }

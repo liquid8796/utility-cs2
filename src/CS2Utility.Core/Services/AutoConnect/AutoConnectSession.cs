@@ -32,6 +32,9 @@ internal sealed class AutoConnectSession : IAsyncDisposable
 
     /// <summary>Chờ mốc sentinel bao lâu trước khi coi như nó đã thất lạc.</summary>
     private static readonly TimeSpan SentinelWait = TimeSpan.FromSeconds(2);
+
+    /// <summary>Cửa sổ nín thở sau dòng báo "đã vào", chờ xem server có phản bác không.</summary>
+    private static readonly TimeSpan JoinConfirmWindow = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan ProgressExtension = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan AttemptHardCap = TimeSpan.FromMinutes(5);
     private static readonly TimeSpan FirstProbeDelay = TimeSpan.FromSeconds(8);
@@ -353,7 +356,11 @@ internal sealed class AutoConnectSession : IAsyncDisposable
                     return false;
 
                 case ConsoleLineKind.Success:
-                    return true;
+                    // Không ăn mừng ngay: CS2 chuyển sang trạng thái UI in-game (và in
+                    // dòng khớp mẫu "đã vào") NGAY CẢ KHI ngay sau đó server đá ra với
+                    // "Server is full". Nín thở một nhịp xem có bị phản bác không —
+                    // bị phản bác thì coi như lượt này hỏng, thử lại luôn.
+                    return await ConfirmJoinedAsync(cancellationToken).ConfigureAwait(false);
 
                 // Có sentinel thì mọi lỗi thấy được đều thuộc lượt này ⇒ xử lý ngay.
                 // Không có sentinel mới phải dùng cửa sổ thời gian để né tàn dư.
@@ -659,6 +666,74 @@ internal sealed class AutoConnectSession : IAsyncDisposable
         await SendAsync($"echo {SentinelBegin}", cancellationToken).ConfigureAwait(false);
         await SendAsync("status", cancellationToken).ConfigureAwait(false);
         await SendAsync($"echo {SentinelEnd}", cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Nín thở một nhịp sau dòng báo "đã vào" trước khi ăn mừng.
+    ///
+    /// Nguyên tắc: <b>tin dòng báo thành công, trừ khi server phản bác</b>. CS2 chuyển
+    /// sang trạng thái UI in-game rồi mới bị đá ra với "Server is full", nên dòng báo
+    /// thành công một mình không đủ; nhưng bắt buộc <c>status</c> phải xác nhận thì lại
+    /// quá đà — một join thật mà status in khác định dạng sẽ bị chối vĩnh viễn.
+    /// </summary>
+    /// <returns>false chỉ khi server thật sự từ chối trong cửa sổ chờ.</returns>
+    private async Task<bool> ConfirmJoinedAsync(CancellationToken cancellationToken)
+    {
+        if (!_consoleEchoes || _mode == AutoConnectMode.Steam)
+        {
+            return true;   // không có kênh hỏi lại — giữ nguyên cách cũ
+        }
+
+        // Hỏi status song song: nếu nó xác nhận sớm thì khỏi phải chờ hết cửa sổ.
+        await SendProbeAsync(cancellationToken).ConfigureAwait(false);
+
+        var deadline = _clock.Elapsed + JoinConfirmWindow;
+        var inProbe = false;
+        var probeLines = new List<string>();
+
+        while (_clock.Elapsed < deadline)
+        {
+            var line = await NextLineAsync(LineWait, countsAsGameOutput: true, cancellationToken)
+                .ConfigureAwait(false);
+            if (line is null)
+            {
+                continue;
+            }
+
+            // Server chốt hạ trong lúc đang xác nhận ⇒ lời cuối cùng thuộc về nó.
+            if (ConsoleLineClassifier.Classify(line) is ConsoleLineKind.ServerFull or ConsoleLineKind.Failure)
+            {
+                Log(AutoConnectLogLevel.Warning, $"Tưởng đã vào nhưng server từ chối: {line.Trim()}");
+                return false;
+            }
+
+            if (line.Contains(SentinelBegin, StringComparison.Ordinal))
+            {
+                inProbe = true;
+                probeLines.Clear();
+                continue;
+            }
+
+            if (line.Contains(SentinelEnd, StringComparison.Ordinal))
+            {
+                inProbe = false;
+                if (ConsoleLineClassifier.LooksLikeInsideServer(probeLines, _options.Server.Host))
+                {
+                    return true;
+                }
+
+                // status chưa thấy server: có thể chỉ là định dạng khác, chưa phải bằng
+                // chứng phủ nhận — chờ nốt cửa sổ xem có dòng từ chối nào không.
+                continue;
+            }
+
+            if (inProbe)
+            {
+                probeLines.Add(line);
+            }
+        }
+
+        return true;
     }
 
     /// <summary>Kiểm tra trước lần connect đầu tiên xem có sẵn trong server chưa.</summary>

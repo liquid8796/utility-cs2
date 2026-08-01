@@ -2,7 +2,7 @@
 
 Bộ công cụ desktop cho **Counter-Strike 2** trên Windows 10/11 — tối ưu hiệu năng, thiết lập movement và tự động vào server community đang đầy, giao diện WPF dark theme hiện đại.
 
-![.NET 10](https://img.shields.io/badge/.NET-10.0-blueviolet) ![WPF](https://img.shields.io/badge/UI-WPF-blue) ![Tests](https://img.shields.io/badge/tests-82%20passed-brightgreen)
+![.NET 10](https://img.shields.io/badge/.NET-10.0-blueviolet) ![WPF](https://img.shields.io/badge/UI-WPF-blue) ![Tests](https://img.shields.io/badge/tests-88%20passed-brightgreen)
 
 ## Tính năng
 
@@ -27,6 +27,7 @@ Tự động gửi lại `connect <ip>` tới server community đang đầy cho 
 
 - **Thiết lập một lần:** thêm `-vconsole -condebug` vào Steam → chuột phải CS2 → Properties → Launch Options, rồi khởi động lại game (có nút Copy sẵn trong tab).
 - Nhận biết đã vào server bằng hai đường độc lập: bắt chuỗi trong console (`SignonState_Full`, `CSGO_GAME_UI_STATE_INGAME`…) **và** gửi `status` định kỳ rồi so IP — nên vẫn đúng kể cả khi Valve đổi câu chữ.
+- Thấy dấu hiệu "đã vào" thì chưa báo ngay mà nín thở 2 giây: CS2 nhảy sang trạng thái UI in-game **trước** khi server kịp đá ra bằng "Server is full", nên tin dòng đầu tiên là báo nhầm rồi tắt trong khi bạn vẫn ở ngoài.
 - Nới thời gian chờ khi phát hiện đang tải map, bỏ qua lỗi tàn dư 3 giây đầu, tự kết nối lại nếu CS2 khởi động lại giữa chừng. Trước mỗi lần thử lại tool gửi `disconnect` để client không kẹt ở phiên connect trước — bảo đảm retry nào cũng thật sự tới server.
 - Tuỳ chọn: nghỉ giữa hai lần thử (**1–60 giây**), chờ tối đa mỗi lần (5–180 giây), nhịp kiểm tra, giới hạn số lần, mật khẩu server, "ở lại" (bị rớt thì tự vào lại), bíp khi vào được. Đặt 1 giây thì nhịp thử lại thực tế ≈ 1 giây + thời gian server trả lời.
 - Mỗi lượt thử được đánh dấu bằng một mốc `echo` riêng, nên lỗi từ chối của lượt hiện tại được xử lý ngay thay vì phải chờ hết thời gian chờ.

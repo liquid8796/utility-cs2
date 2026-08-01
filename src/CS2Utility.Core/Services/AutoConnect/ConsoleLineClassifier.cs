@@ -140,11 +140,25 @@ public static class ConsoleLineClassifier
     {
         foreach (var line in statusLines)
         {
-            if (line.Contains(host, StringComparison.Ordinal) &&
-                !line.Contains("connect", StringComparison.OrdinalIgnoreCase))
+            if (!line.Contains(host, StringComparison.Ordinal))
             {
-                return true;
+                continue;
             }
+
+            // Loại các dòng nhắc tới server nhưng là tin xấu: "Connecting to …",
+            // "RejectConnection: … SERVERFULL", "Disconnect: …" (đều chứa "connect"),
+            // và mọi dòng phân loại ra lỗi/đầy chỗ.
+            if (line.Contains("connect", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (Classify(line) is ConsoleLineKind.ServerFull or ConsoleLineKind.Failure)
+            {
+                continue;
+            }
+
+            return true;
         }
 
         return false;

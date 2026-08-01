@@ -61,11 +61,15 @@ CS2Utility.slnx
 │       ├── ViewModels/           # MVVM — CommunityToolkit.Mvvm (source generators)
 │       ├── Views/                # MainWindow + 4 trang (DataTemplate map VM → View)
 │       ├── Themes/Theme.xaml     # Design system: màu, typography, controls restyle
+│       ├── Themes/Logo.xaml      # Logo vector — nguồn duy nhất của bộ nhận diện
+│       ├── Assets/               # cs2utility.ico (sinh ra từ Logo.xaml)
 │       ├── Behaviors/            # PasswordBoxAssist (bind được PasswordBox.Password)
 │       └── Services/             # ClipboardService, JsonAppSettingsStore, AppPaths
-└── tests/
-    └── CS2Utility.Core.Tests/    # xUnit — 68 tests, gồm test tích hợp chạy engine
-                                  # qua một VConsole server giả trên loopback
+├── tests/
+│   └── CS2Utility.Core.Tests/    # xUnit — 88 tests, gồm test tích hợp chạy engine
+│                                 # qua một VConsole server giả trên loopback
+└── tools/
+    └── IconGen/                  # Sinh .ico nhiều độ phân giải từ Logo.xaml
 ```
 
 **Design patterns:**
@@ -97,6 +101,18 @@ dotnet publish src/CS2Utility.App -c Release -r win-x64 -p:PublishSingleFile=tru
 ```
 
 (Máy đích cần [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/download/dotnet/10.0). Thêm `--self-contained true` nếu muốn exe chạy độc lập không cần cài runtime — file sẽ nặng hơn.)
+
+## Logo & icon
+
+Logo là **vector thuần** định nghĩa một lần trong [`Themes/Logo.xaml`](src/CS2Utility.App/Themes/Logo.xaml) (một `DrawingImage` trên khung 64×64): ô bo góc gradient cam CS2 + vòng ngắm bốn vạch. Dùng lại ở sidebar và tab Giới thiệu qua `<Image Source="{StaticResource AppLogo}" />` nên sắc nét ở mọi mức DPI.
+
+File `.ico` của exe **được sinh ra từ chính file XAML đó**, nên icon trên taskbar không bao giờ lệch với logo trong app. Sửa logo xong thì chạy lại:
+
+```bash
+dotnet run --project tools/IconGen -c Release -- src/CS2Utility.App/Themes/Logo.xaml src/CS2Utility.App/Assets/cs2utility.ico
+```
+
+Tool xuất 9 độ phân giải (16 → 256). Khung nhỏ dùng payload BMP, riêng 256 dùng PNG — đúng quy ước để mọi bộ giải mã icon của Windows đều đọc được.
 
 ## Mở rộng
 

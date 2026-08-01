@@ -46,13 +46,8 @@
 
                 <!-- Logo -->
                 <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="20,4,20,24">
-                    <Border Width="34" Height="34" CornerRadius="9" Background="{StaticResource Brush.Accent}">
-                        <TextBlock Text="C2"
-                                   FontWeight="Bold" FontSize="14"
-                                   Foreground="{StaticResource Brush.AccentText}"
-                                   HorizontalAlignment="Center" VerticalAlignment="Center" />
-                    </Border>
-                    <StackPanel Margin="10,0,0,0" VerticalAlignment="Center">
+                    <Image Source="{StaticResource AppLogo}" Width="36" Height="36" />
+                    <StackPanel Margin="11,0,0,0" VerticalAlignment="Center">
                         <TextBlock Text="CS2 Utility"
                                    FontSize="15" FontWeight="SemiBold"
                                    Foreground="{StaticResource Brush.Text}" />

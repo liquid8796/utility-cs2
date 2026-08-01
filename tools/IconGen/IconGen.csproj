@@ -1,0 +1,15 @@
+<!--
+  Công cụ nội bộ, KHÔNG nằm trong CS2Utility.slnx nên không build cùng solution.
+  Chỉ chạy tay khi cần sinh lại icon: xem README mục "Logo & icon".
+-->
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <RootNamespace>CS2Utility.IconGen</RootNamespace>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+</Project>

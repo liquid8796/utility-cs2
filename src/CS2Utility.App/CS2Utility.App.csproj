@@ -7,6 +7,8 @@
     <RootNamespace>CS2Utility</RootNamespace>
     <AssemblyName>CS2Utility</AssemblyName>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- Icon này được sinh từ Themes/Logo.xaml bằng tools/IconGen — đừng sửa tay. -->
+    <ApplicationIcon>Assets\cs2utility.ico</ApplicationIcon>
     <AssemblyTitle>CS2 Utility</AssemblyTitle>
   </PropertyGroup>
 

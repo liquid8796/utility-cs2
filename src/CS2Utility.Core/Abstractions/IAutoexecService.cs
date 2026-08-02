@@ -14,7 +14,4 @@ public interface IAutoexecService
 
     /// <summary>Gỡ một section đã ghi trước đó, giữ nguyên phần còn lại của file.</summary>
     OperationResult RemoveSection(string cfgFilePath, string sectionId);
-
-    /// <summary>Ghi một file cfg độc lập (ghi đè toàn bộ, có backup nếu file đã tồn tại).</summary>
-    OperationResult WriteStandaloneConfig(string cfgFilePath, IReadOnlyList<string> lines);
 }

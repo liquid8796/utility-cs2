@@ -15,9 +15,6 @@
             <DataTemplate DataType="{x:Type vm:PerformanceViewModel}">
                 <views:PerformanceView />
             </DataTemplate>
-            <DataTemplate DataType="{x:Type vm:BhopViewModel}">
-                <views:BhopView />
-            </DataTemplate>
             <DataTemplate DataType="{x:Type vm:AutoConnectViewModel}">
                 <views:AutoConnectView />
             </DataTemplate>

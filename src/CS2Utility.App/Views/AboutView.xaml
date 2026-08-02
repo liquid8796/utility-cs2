@@ -20,7 +20,7 @@
                         <Run Text="Phiên bản" /><Run Text=" " /><Run Text="{Binding Version, Mode=OneWay}" />
                     </TextBlock>
                     <TextBlock Style="{StaticResource Body}" Margin="0,8,0,0"
-                               Text="Bộ công cụ tối ưu hiệu năng, movement và tự động vào server cho Counter-Strike 2 trên Windows 10/11." />
+                               Text="Bộ công cụ tối ưu hiệu năng và tự động vào server cho Counter-Strike 2 trên Windows 10/11." />
                 </StackPanel>
             </Grid>
 

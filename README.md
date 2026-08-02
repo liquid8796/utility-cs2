@@ -1,8 +1,8 @@
 # CS2 Utility
 
-Bộ công cụ desktop cho **Counter-Strike 2** trên Windows 10/11 — tối ưu hiệu năng, thiết lập movement và tự động vào server community đang đầy, giao diện WPF dark theme hiện đại.
+Bộ công cụ desktop cho **Counter-Strike 2** trên Windows 10/11 — tối ưu hiệu năng và tự động vào server community đang đầy, giao diện WPF dark theme hiện đại.
 
-![.NET 10](https://img.shields.io/badge/.NET-10.0-blueviolet) ![WPF](https://img.shields.io/badge/UI-WPF-blue) ![Tests](https://img.shields.io/badge/tests-88%20passed-brightgreen)
+![.NET 10](https://img.shields.io/badge/.NET-10.0-blueviolet) ![WPF](https://img.shields.io/badge/UI-WPF-blue) ![Tests](https://img.shields.io/badge/tests-83%20passed-brightgreen)
 
 ## Tính năng
 
@@ -11,10 +11,6 @@ Bộ công cụ desktop cho **Counter-Strike 2** trên Windows 10/11 — tối �
 - **Giới hạn FPS** (cách hiệu quả nhất để giảm nhiệt GPU) + **hạ độ phân giải 4:3** kiểu pro player.
 - Ghi `autoexec.cfg` (fps_max, low latency) và sinh **launch options** để dán vào Steam.
 - Tinh chỉnh Windows: power plan Ultimate/High Performance, mở nhanh Game Mode & GPU scheduling.
-
-### 🐇 Tab Bunny hop
-- Tạo **bind nhảy bằng con lăn chuột** (`mwheelup`/`mwheeldown` → `+jump`) — đúng cách các pro như donk, s1mple dùng trong giải đấu thật, kèm phím phụ tuỳ chọn (MOUSE4/MOUSE5/V/C/F/ALT).
-- **Lộ trình luyện tập 3 giai đoạn** (`cs2u_bhop_stage1..3.cfg`): tách riêng cảm giác strafe → nhịp scroll → điều kiện matchmaking thật. Toàn bộ là cvar phía server (`sv_*`) nên chỉ có tác dụng khi bạn là chủ server, hoàn toàn vô hiệu trong matchmaking.
 
 ### 🌐 Tab Vào server
 Tự động gửi lại `connect <ip>` tới server community đang đầy cho tới khi có suất, rồi **kêu bíp** báo bạn. Chạy ngầm nên bạn cứ làm việc khác.
@@ -49,8 +45,8 @@ Tự động gửi lại `connect <ip>` tới server community đang đầy cho 
 CS2Utility.slnx
 ├── src/
 │   ├── CS2Utility.Core/          # Class library thuần logic — không phụ thuộc UI
-│   │   ├── Models/               # Cs2Installation, PerformancePreset, BhopConfig,
-│   │   │                         # ServerAddress, AutoConnectOptions, OperationResult
+│   │   ├── Models/               # Cs2Installation, PerformancePreset, ServerAddress,
+│   │   │                         # AutoConnectOptions, OperationResult
 │   │   ├── Abstractions/         # ICs2Locator, IAutoexecService, IAutoConnectEngine, …
 │   │   └── Services/
 │   │       ├── (chung)           # SteamCs2Locator, AutoexecService, VideoConfigService, …
@@ -59,14 +55,14 @@ CS2Utility.slnx
 │   │                             # ConsoleLineClassifier, SteamPopupGuard
 │   └── CS2Utility.App/           # WPF app (.NET 10)
 │       ├── ViewModels/           # MVVM — CommunityToolkit.Mvvm (source generators)
-│       ├── Views/                # MainWindow + 4 trang (DataTemplate map VM → View)
+│       ├── Views/                # MainWindow + 3 trang (DataTemplate map VM → View)
 │       ├── Themes/Theme.xaml     # Design system: màu, typography, controls restyle
 │       ├── Themes/Logo.xaml      # Logo vector — nguồn duy nhất của bộ nhận diện
 │       ├── Assets/               # cs2utility.ico (sinh ra từ Logo.xaml)
 │       ├── Behaviors/            # PasswordBoxAssist (bind được PasswordBox.Password)
 │       └── Services/             # ClipboardService, JsonAppSettingsStore, AppPaths
 ├── tests/
-│   └── CS2Utility.Core.Tests/    # xUnit — 88 tests, gồm test tích hợp chạy engine
+│   └── CS2Utility.Core.Tests/    # xUnit — 83 tests, gồm test tích hợp chạy engine
 │                                 # qua một VConsole server giả trên loopback
 └── tools/
     └── IconGen/                  # Sinh .ico nhiều độ phân giải từ Logo.xaml

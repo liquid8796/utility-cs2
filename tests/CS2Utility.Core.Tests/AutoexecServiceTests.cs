@@ -50,13 +50,13 @@ public sealed class AutoexecServiceTests : IDisposable
     public void WriteSection_TwoDifferentSections_Coexist()
     {
         _service.WriteSection(_cfgPath, "PERF", ["fps_max 240"]);
-        _service.WriteSection(_cfgPath, "BHOP", ["bind \"mwheeldown\" \"+jump\""]);
+        _service.WriteSection(_cfgPath, "OTHER", ["cl_showfps 1"]);
 
         var content = File.ReadAllText(_cfgPath);
         Assert.Contains("CS2Utility:PERF", content);
-        Assert.Contains("CS2Utility:BHOP", content);
+        Assert.Contains("CS2Utility:OTHER", content);
         Assert.Contains("fps_max 240", content);
-        Assert.Contains("mwheeldown", content);
+        Assert.Contains("cl_showfps", content);
     }
 
     [Fact]
@@ -64,21 +64,21 @@ public sealed class AutoexecServiceTests : IDisposable
     {
         File.WriteAllText(_cfgPath, "sensitivity 1.2\n");
         _service.WriteSection(_cfgPath, "PERF", ["fps_max 240"]);
-        _service.WriteSection(_cfgPath, "BHOP", ["bind \"mwheeldown\" \"+jump\""]);
+        _service.WriteSection(_cfgPath, "OTHER", ["cl_showfps 1"]);
 
-        var result = _service.RemoveSection(_cfgPath, "BHOP");
+        var result = _service.RemoveSection(_cfgPath, "OTHER");
 
         Assert.True(result.Success);
         var content = File.ReadAllText(_cfgPath);
         Assert.Contains("sensitivity 1.2", content);
         Assert.Contains("fps_max 240", content);
-        Assert.DoesNotContain("mwheeldown", content);
+        Assert.DoesNotContain("cl_showfps", content);
     }
 
     [Fact]
     public void RemoveSection_MissingFile_ReportsNothingToDo()
     {
-        var result = _service.RemoveSection(_cfgPath, "BHOP");
+        var result = _service.RemoveSection(_cfgPath, "OTHER");
 
         Assert.True(result.Success);
         Assert.False(File.Exists(_cfgPath));

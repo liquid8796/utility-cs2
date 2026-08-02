@@ -11,7 +11,6 @@ public partial class MainViewModel : ObservableObject
     public MainViewModel(
         Cs2Context context,
         PerformanceViewModel performance,
-        BhopViewModel bhop,
         AutoConnectViewModel autoConnect,
         AboutViewModel about)
     {
@@ -20,7 +19,6 @@ public partial class MainViewModel : ObservableObject
         Pages =
         [
             new NavPage("Hiệu năng", "", performance),      // LightningBolt
-            new NavPage("Bunny hop", "", bhop),             // Up arrow
             new NavPage("Vào server", "", autoConnect),     // Globe
             new NavPage("Giới thiệu", "", about),           // Info
         ];

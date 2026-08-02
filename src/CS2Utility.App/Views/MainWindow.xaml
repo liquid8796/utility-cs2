@@ -51,7 +51,7 @@
                         <TextBlock Text="CS2 Utility"
                                    FontSize="15" FontWeight="SemiBold"
                                    Foreground="{StaticResource Brush.Text}" />
-                        <TextBlock Text="Hiệu năng &amp; movement"
+                        <TextBlock Text="Hiệu năng &amp; vào server"
                                    FontSize="10.5"
                                    Foreground="{StaticResource Brush.TextMuted}" />
                     </StackPanel>

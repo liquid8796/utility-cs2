@@ -86,30 +86,6 @@ public sealed class AutoexecService : IAutoexecService
         }
     }
 
-    public OperationResult WriteStandaloneConfig(string cfgFilePath, IReadOnlyList<string> lines)
-    {
-        try
-        {
-            var directory = Path.GetDirectoryName(cfgFilePath);
-            if (directory is null || !Directory.Exists(directory))
-            {
-                return OperationResult.Fail($"Không tìm thấy thư mục cfg: {directory}");
-            }
-
-            if (File.Exists(cfgFilePath))
-            {
-                ConfigBackup.Create(cfgFilePath);
-            }
-
-            File.WriteAllText(cfgFilePath, string.Join(Environment.NewLine, lines) + Environment.NewLine, Utf8NoBom);
-            return OperationResult.Ok($"Đã ghi {Path.GetFileName(cfgFilePath)}.");
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            return OperationResult.Fail($"Không ghi được file: {ex.Message}");
-        }
-    }
-
     internal static string SectionBegin(string sectionId) => $"// >>> CS2Utility:{sectionId} >>> (tu dong tao - dung sua tay)";
 
     internal static string SectionEnd(string sectionId) => $"// <<< CS2Utility:{sectionId} <<<";

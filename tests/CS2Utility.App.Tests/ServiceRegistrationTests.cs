@@ -1,0 +1,46 @@
+using CS2Utility.Services;
+using Microsoft.Extensions.DependencyInjection;
+using Xunit;
+
+namespace CS2Utility.Tests;
+
+/// <summary>
+/// Sơ đồ DI. Chỉ phân giải những dịch vụ không cần cửa sổ — ViewModel và MainWindow cần
+/// thread STA nên để dành cho lúc chạy thật.
+/// </summary>
+public sealed class ServiceRegistrationTests
+{
+    private static ServiceProvider BuildProvider()
+    {
+        var services = new ServiceCollection();
+        App.ConfigureServices(services);
+        return services.BuildServiceProvider();
+    }
+
+    [Fact]
+    public void AppSettings_IsSharedAcrossEveryConsumer()
+    {
+        // Đây mới là chỗ chốt: nếu AppSettings không phải singleton thì mỗi ViewModel ôm một
+        // bản chụp riêng, và bản nào Save() sau cùng sẽ xoá thay đổi của bản kia.
+        using var provider = BuildProvider();
+
+        var first = provider.GetRequiredService<AppSettings>();
+        var second = provider.GetRequiredService<AppSettings>();
+
+        Assert.Same(first, second);
+    }
+
+    [Fact]
+    public void TrayIcon_IsSingletonAndOwnedByTheContainer()
+    {
+        // Container phải là chủ sở hữu: Dispose lúc thoát app chính là thứ gỡ icon khỏi khay,
+        // không thì icon còn nằm lại tới khi người dùng vô tình rê chuột qua.
+        using var provider = BuildProvider();
+
+        var first = provider.GetRequiredService<TrayIcon>();
+        var second = provider.GetRequiredService<TrayIcon>();
+
+        Assert.Same(first, second);
+        Assert.IsAssignableFrom<IDisposable>(first);
+    }
+}

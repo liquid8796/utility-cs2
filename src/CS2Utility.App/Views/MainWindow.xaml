@@ -51,7 +51,7 @@
                         <TextBlock Text="CS2 Utility"
                                    FontSize="15" FontWeight="SemiBold"
                                    Foreground="{StaticResource Brush.Text}" />
-                        <TextBlock Text="Hiệu năng &amp; vào server"
+                        <TextBlock Text="Hiệu năng · movement · server"
                                    FontSize="10.5"
                                    Foreground="{StaticResource Brush.TextMuted}" />
                     </StackPanel>
@@ -91,7 +91,7 @@
                     </Border>
                     <TextBlock Margin="4,10,4,0"
                                Style="{StaticResource Caption}"
-                               Text="Chỉ chỉnh file config chính chủ — không can thiệp tiến trình game." />
+                               Text="Không inject hoặc đọc/ghi bộ nhớ game." />
                 </StackPanel>
 
                 <!-- Navigation -->

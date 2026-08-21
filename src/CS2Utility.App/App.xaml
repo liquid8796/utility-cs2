@@ -18,6 +18,12 @@
             <DataTemplate DataType="{x:Type vm:AutoConnectViewModel}">
                 <views:AutoConnectView />
             </DataTemplate>
+            <DataTemplate DataType="{x:Type vm:BunnyHopViewModel}">
+                <views:BunnyHopView />
+            </DataTemplate>
+            <DataTemplate DataType="{x:Type vm:SettingsViewModel}">
+                <views:SettingsView />
+            </DataTemplate>
             <DataTemplate DataType="{x:Type vm:AboutViewModel}">
                 <views:AboutView />
             </DataTemplate>

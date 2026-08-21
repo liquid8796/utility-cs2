@@ -4,6 +4,8 @@
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0-windows</TargetFramework>
     <UseWPF>true</UseWPF>
+    <!-- Chỉ dùng cho NotifyIcon (biểu tượng khay hệ thống); WPF không có sẵn thứ tương đương. -->
+    <UseWindowsForms>true</UseWindowsForms>
     <RootNamespace>CS2Utility</RootNamespace>
     <AssemblyName>CS2Utility</AssemblyName>
     <ApplicationManifest>app.manifest</ApplicationManifest>
@@ -13,8 +15,25 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- UseWindowsForms tự thêm global using System.Windows.Forms/System.Drawing, làm
+         UserControl và Application đụng tên với WPF ở mọi file. Chỉ TrayIcon.cs cần
+         WinForms, và nó tự using tường minh. -->
+    <Using Remove="System.Windows.Forms" />
+    <Using Remove="System.Drawing" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Nhúng làm resource để nạp được icon khay lúc chạy; ApplicationIcon chỉ gắn vào exe. -->
+    <Resource Include="Assets\cs2utility.ico" />
+  </ItemGroup>
+
+  <ItemGroup>
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.0" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="9.0.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="CS2Utility.App.Tests" />
   </ItemGroup>
 
   <ItemGroup>

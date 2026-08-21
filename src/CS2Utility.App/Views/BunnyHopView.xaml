@@ -1,0 +1,207 @@
+<UserControl x:Class="CS2Utility.Views.BunnyHopView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             Style="{StaticResource PageRoot}">
+    <UserControl.RenderTransform>
+        <TranslateTransform Y="12" />
+    </UserControl.RenderTransform>
+
+    <ScrollViewer VerticalScrollBarVisibility="Auto">
+        <StackPanel MaxWidth="920" HorizontalAlignment="Left" Margin="0,8,12,24">
+
+            <!-- ===== TIÊU ĐỀ ===== -->
+            <StackPanel>
+                <TextBlock Style="{StaticResource H1}" Text="Bunny Hop" />
+                <TextBlock Style="{StaticResource Body}" Margin="0,6,0,0"
+                           Text="Giữ phím kích hoạt để tool mô phỏng các nhịp Space liên tục bằng Windows SendInput. Nhịp 8 ms mặc định cho phản hồi nhanh và đều; tốc độ thực tế vẫn phụ thuộc tick server, FPS và kỹ thuật di chuyển của bạn." />
+            </StackPanel>
+
+            <!-- ===== ĐIỀU KHIỂN PHIÊN ===== -->
+            <Border Style="{StaticResource Card}" Margin="0,14,0,0" Padding="20,18">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="24" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+
+                    <StackPanel>
+                        <StackPanel Orientation="Horizontal">
+                            <Ellipse Width="9" Height="9" Margin="0,1,9,0" VerticalAlignment="Center">
+                                <Ellipse.Style>
+                                    <Style TargetType="Ellipse">
+                                        <Setter Property="Fill" Value="{StaticResource Brush.TextMuted}" />
+                                        <Style.Triggers>
+                                            <DataTrigger Binding="{Binding IsRunning}" Value="True">
+                                                <Setter Property="Fill" Value="{StaticResource Brush.Success}" />
+                                            </DataTrigger>
+                                        </Style.Triggers>
+                                    </Style>
+                                </Ellipse.Style>
+                            </Ellipse>
+                            <TextBlock Style="{StaticResource H2}" Text="{Binding PhaseText}" />
+                        </StackPanel>
+                        <TextBlock Style="{StaticResource Body}"
+                                   Margin="18,5,0,0"
+                                   Text="{Binding PhaseDetail}" />
+                    </StackPanel>
+
+                    <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                        <StackPanel VerticalAlignment="Center" Margin="0,0,18,0">
+                            <TextBlock Style="{StaticResource Caption}" Text="NHỊP NHẢY" HorizontalAlignment="Right" />
+                            <TextBlock Text="{Binding JumpCount, StringFormat={}{0:N0}}"
+                                       FontFamily="{StaticResource Font.Mono}"
+                                       FontSize="22"
+                                       FontWeight="SemiBold"
+                                       Foreground="{StaticResource Brush.Accent}"
+                                       HorizontalAlignment="Right" />
+                        </StackPanel>
+
+                        <!-- Bắt đầu / Dừng đổi chỗ cho nhau -->
+                        <Grid>
+                            <Button Style="{StaticResource AccentButton}"
+                                    Height="40" MinWidth="132"
+                                    AutomationProperties.Name="Bắt đầu Bunny Hop"
+                                    Command="{Binding StartCommand}"
+                                    Visibility="{Binding IsIdle, Converter={StaticResource BoolToVisibility}}">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="&#xE768;" FontFamily="{StaticResource Font.Icons}"
+                                               FontSize="12" VerticalAlignment="Center" />
+                                    <TextBlock Text="Bắt đầu" Margin="8,0,0,0" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                            <Button Style="{StaticResource DangerButton}"
+                                    Height="40" MinWidth="132"
+                                    AutomationProperties.Name="Dừng Bunny Hop"
+                                    Command="{Binding StopCommand}"
+                                    Visibility="{Binding IsRunning, Converter={StaticResource BoolToVisibility}}">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="&#xE71A;" FontFamily="{StaticResource Font.Icons}"
+                                               FontSize="12" VerticalAlignment="Center" />
+                                    <TextBlock Text="Dừng lại" Margin="8,0,0,0" VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                        </Grid>
+                    </StackPanel>
+                </Grid>
+            </Border>
+
+            <!-- ===== CẤU HÌNH ===== -->
+            <Border Style="{StaticResource Card}" Margin="0,14,0,0">
+                <StackPanel>
+                    <TextBlock Style="{StaticResource H2}" Text="Cấu hình nhịp nhảy" />
+                    <TextBlock Style="{StaticResource Body}" Margin="0,4,0,14"
+                               Text="Chọn nhịp và phím bạn muốn giữ. Các tùy chọn sẽ được khóa trong khi phiên đang chạy." />
+
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="22" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+
+                        <StackPanel>
+                            <TextBlock Style="{StaticResource Caption}" Text="Nhịp lệnh" Margin="2,0,0,6" />
+                            <ComboBox ItemsSource="{Binding CadenceOptions}"
+                                      SelectedItem="{Binding SelectedCadence}"
+                                      DisplayMemberPath="Name"
+                                      IsEnabled="{Binding IsIdle}" />
+                            <TextBlock Style="{StaticResource Caption}"
+                                       Margin="2,7,0,0"
+                                       Text="{Binding SelectedCadence.Description}" />
+                        </StackPanel>
+
+                        <StackPanel Grid.Column="2">
+                            <TextBlock Style="{StaticResource Caption}" Text="Phím giữ để kích hoạt" Margin="2,0,0,6" />
+                            <ComboBox ItemsSource="{Binding ActivationKeyOptions}"
+                                      SelectedItem="{Binding SelectedActivationKey}"
+                                      DisplayMemberPath="Name"
+                                      IsEnabled="{Binding IsIdle}" />
+                            <TextBlock Style="{StaticResource Caption}"
+                                       Margin="2,7,0,0"
+                                       Text="{Binding SelectedActivationKey.Description}" />
+                        </StackPanel>
+
+                        <StackPanel Grid.Row="1" Grid.ColumnSpan="3" Margin="0,18,0,0">
+                            <TextBlock Foreground="{StaticResource Brush.Success}"
+                                       FontSize="13"
+                                       FontWeight="SemiBold"
+                                       Text="✓ Bảo vệ foreground luôn bật" />
+                            <TextBlock Style="{StaticResource Caption}" Margin="2,8,0,0"
+                                       Text="Tool tự ngừng mô phỏng Space ngay khi bạn Alt+Tab sang ứng dụng khác." />
+                        </StackPanel>
+                    </Grid>
+                </StackPanel>
+            </Border>
+
+            <!-- ===== CÁCH DÙNG + AN TOÀN ===== -->
+            <Grid Margin="0,14,0,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="14" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+
+                <Border Style="{StaticResource Card}" Padding="18,16">
+                    <StackPanel>
+                        <TextBlock Style="{StaticResource H2}" Text="Cách dùng" />
+                        <TextBlock Style="{StaticResource Body}" Margin="0,7,0,0"
+                                   Text="1. Vào map và bảo đảm hành động Jump đang bind với Space.&#x0a;2. Bấm Bắt đầu trong tool.&#x0a;3. Giữ phím kích hoạt trong lúc di chuyển; thả phím là tool ngừng mô phỏng Space." />
+                    </StackPanel>
+                </Border>
+
+                <Border Grid.Column="2"
+                        Background="#FF2A2514"
+                        BorderBrush="#FF665425"
+                        BorderThickness="1"
+                        CornerRadius="12"
+                        Padding="18,16">
+                    <StackPanel>
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="&#xE7BA;"
+                                       FontFamily="{StaticResource Font.Icons}"
+                                       Foreground="{StaticResource Brush.Warning}"
+                                       FontSize="15"
+                                       Margin="0,0,9,0" />
+                            <TextBlock Style="{StaticResource H2}" Text="Dùng có trách nhiệm" />
+                        </StackPanel>
+                        <TextBlock Style="{StaticResource Body}" Margin="0,7,0,0"
+                                   Text="Chỉ dùng để luyện tập, offline hoặc trên community server cho phép. Tự động hóa input có thể vi phạm luật server, điều khoản giải đấu hoặc điều khoản nền tảng; bạn phải kiểm tra và tự chịu trách nhiệm trước khi bật." />
+                    </StackPanel>
+                </Border>
+            </Grid>
+
+            <!-- ===== MINH BẠCH KỸ THUẬT ===== -->
+            <Border Margin="0,14,0,0"
+                    Background="#FF111B18"
+                    BorderBrush="#FF244A3A"
+                    BorderThickness="1"
+                    CornerRadius="10"
+                    Padding="14,11">
+                <StackPanel Orientation="Horizontal">
+                    <TextBlock Text="&#xE73E;"
+                               FontFamily="{StaticResource Font.Icons}"
+                               FontSize="14"
+                               Foreground="{StaticResource Brush.Success}"
+                               Margin="0,1,10,0" />
+                    <TextBlock Style="{StaticResource Caption}">
+                        <Run Text="Minh bạch kỹ thuật: " Foreground="{StaticResource Brush.Text}" FontWeight="SemiBold" />
+                        <Run Text="không inject DLL, không đọc/ghi bộ nhớ và không sửa file game; tool có mô phỏng nhấn/nhả Space bằng API SendInput của Windows." />
+                    </TextBlock>
+                </StackPanel>
+            </Border>
+
+            <Border Style="{StaticResource StatusBanner}">
+                <TextBlock Text="{Binding StatusMessage}"
+                           Foreground="{StaticResource Brush.Text}"
+                           FontSize="12.5"
+                           TextWrapping="Wrap" />
+            </Border>
+
+        </StackPanel>
+    </ScrollViewer>
+</UserControl>

@@ -6,7 +6,11 @@ public enum AutoConnectMode
     /// <summary>Thử VConsole → netcon, không được thì tự chuyển sang Steam.</summary>
     Auto,
 
-    /// <summary>Giao thức VConsole2 qua TCP (cần launch option <c>-vconsole</c>) — im lặng tuyệt đối.</summary>
+    /// <summary>
+    /// Giao thức VConsole2 qua TCP (launch option <c>-vconsole</c>). Im lặng tuyệt đối khi
+    /// dùng được, nhưng bản CS2 bán lẻ trên Windows không mở cổng này — cs2.exe không lắng
+    /// nghe TCP nào kể cả khi đã có <c>-vconsole</c>. Chủ yếu dành cho Workshop Tools.
+    /// </summary>
     VConsole,
 
     /// <summary>Cổng text thuần từ <c>-netconport</c> (Linux / Workshop Tools).</summary>

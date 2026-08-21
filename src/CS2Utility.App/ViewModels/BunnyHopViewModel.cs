@@ -1,0 +1,218 @@
+using CommunityToolkit.Mvvm.ComponentModel;
+using CommunityToolkit.Mvvm.Input;
+using CS2Utility.Core.Abstractions;
+using CS2Utility.Core.Models;
+
+namespace CS2Utility.ViewModels;
+
+/// <summary>Một mức nhịp Space, kèm mô tả dễ hiểu trên giao diện.</summary>
+public sealed record BunnyHopCadenceOption(TimeSpan Interval, string Name, string Description)
+{
+    public override string ToString() => Name;
+}
+
+/// <summary>Một phím giữ để kích hoạt bunny hop.</summary>
+public sealed record BunnyHopActivationOption(BunnyHopActivationKey Key, string Name, string Description)
+{
+    public override string ToString() => Name;
+}
+
+/// <summary>
+/// Tab Bunny Hop: giữ phím kích hoạt để engine mô phỏng nhấn/nhả Space qua SendInput.
+/// ViewModel chỉ điều phối phiên chạy và không đụng tới Win32 hay tiến trình game.
+/// </summary>
+public partial class BunnyHopViewModel : ObservableObject
+{
+    private static readonly TimeSpan ShutdownGrace = TimeSpan.FromSeconds(3);
+
+    private static readonly IReadOnlyList<BunnyHopCadenceOption> Cadences =
+    [
+        new(TimeSpan.FromMilliseconds(6), "Phản hồi nhanh · 6 ms", "Nhịp dày nhất, ưu tiên độ nhạy trên máy ổn định."),
+        new(TimeSpan.FromMilliseconds(8), "Tối ưu · 8 ms", "Cân bằng độ bám nhịp và độ ổn định; nên dùng mặc định."),
+        new(TimeSpan.FromMilliseconds(12), "Ổn định · 12 ms", "Nhịp thưa hơn, nhẹ hơn cho máy yếu hoặc input không ổn định."),
+    ];
+
+    private static readonly IReadOnlyList<BunnyHopActivationOption> ActivationKeys =
+    [
+        new(BunnyHopActivationKey.Mouse4, "Mouse 4", "Giữ nút hông chuột số 1; phím kích hoạt mặc định."),
+        new(BunnyHopActivationKey.Mouse5, "Mouse 5", "Giữ nút hông chuột số 2."),
+    ];
+
+    private readonly IBunnyHopEngine _engine;
+    private readonly IProgress<BunnyHopUpdate> _progress;
+
+    private CancellationTokenSource? _cancellation;
+    private Task? _session;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(PhaseDetail))]
+    private BunnyHopCadenceOption _selectedCadence = Cadences[1];
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(PhaseDetail))]
+    private BunnyHopActivationOption _selectedActivationKey = ActivationKeys[0];
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsIdle), nameof(PhaseText), nameof(PhaseDetail))]
+    [NotifyCanExecuteChangedFor(nameof(StartCommand), nameof(StopCommand))]
+    private bool _isRunning;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(PhaseText), nameof(PhaseDetail))]
+    private BunnyHopPhase? _phase;
+
+    [ObservableProperty]
+    private long _jumpCount;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(PhaseDetail))]
+    private bool _isActivationKeyDown;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(PhaseDetail))]
+    private bool _isCs2Foreground;
+
+    [ObservableProperty]
+    private string _statusMessage = string.Empty;
+
+    [ObservableProperty]
+    private bool _lastOperationSucceeded = true;
+
+    public BunnyHopViewModel(IBunnyHopEngine engine)
+    {
+        _engine = engine;
+
+        // DI khởi tạo ViewModel trên UI thread, nên Progress<T> sẽ marshal cập nhật
+        // từ vòng lặp nền về đúng dispatcher trước khi thay đổi property bind lên WPF.
+        _progress = new Progress<BunnyHopUpdate>(Apply);
+    }
+
+    public IReadOnlyList<BunnyHopCadenceOption> CadenceOptions => Cadences;
+
+    public IReadOnlyList<BunnyHopActivationOption> ActivationKeyOptions => ActivationKeys;
+
+    public bool IsIdle => !IsRunning;
+
+    public string PhaseText => Phase switch
+    {
+        BunnyHopPhase.WaitingForGame => "Đang chờ CS2",
+        BunnyHopPhase.Ready => "Sẵn sàng nhận phím",
+        BunnyHopPhase.Active => "Đang bunny hop",
+        BunnyHopPhase.Paused => "Đang tạm nghỉ",
+        BunnyHopPhase.Stopped => "Đã dừng",
+        BunnyHopPhase.Failed => "Không thể chạy",
+        _ => "Sẵn sàng",
+    };
+
+    public string PhaseDetail => Phase switch
+    {
+        BunnyHopPhase.Active => $"Đang giữ {SelectedActivationKey.Name} · nhịp {SelectedCadence.Interval.TotalMilliseconds:0} ms",
+        BunnyHopPhase.WaitingForGame => "Đưa cửa sổ CS2 lên foreground để tool sẵn sàng.",
+        BunnyHopPhase.Ready when !IsActivationKeyDown => $"Giữ {SelectedActivationKey.Name} để bắt đầu nhảy.",
+        BunnyHopPhase.Paused => "CS2 không ở foreground — nhịp nhảy đã tự dừng.",
+        BunnyHopPhase.Failed => "Không thể theo dõi phím hoặc mô phỏng nhịp Space.",
+        BunnyHopPhase.Stopped => "Bạn có thể thay đổi cấu hình và bắt đầu phiên mới.",
+        _ => $"Mở CS2, bấm Bắt đầu rồi giữ {SelectedActivationKey.Name} khi cần nhảy.",
+    };
+
+    private bool CanStart => !IsRunning;
+
+    /// <summary>Dừng phiên đang chạy khi cửa sổ ứng dụng chuẩn bị đóng.</summary>
+    public async Task ShutdownAsync()
+    {
+        if (_session is not { } session)
+        {
+            return;
+        }
+
+        if (_cancellation is { } cancellation)
+        {
+            await cancellation.CancelAsync().ConfigureAwait(true);
+        }
+
+        // Không giữ cửa sổ vô thời hạn nếu vòng lặp input đang kẹt lúc thoát app.
+        await Task.WhenAny(session, Task.Delay(ShutdownGrace)).ConfigureAwait(true);
+    }
+
+    [RelayCommand(CanExecute = nameof(CanStart))]
+    private async Task StartAsync()
+    {
+        var options = new BunnyHopOptions
+        {
+            ActivationKey = SelectedActivationKey.Key,
+            JumpInterval = SelectedCadence.Interval,
+            PollInterval = TimeSpan.FromMilliseconds(2),
+            RequireCs2Foreground = true,
+            ProgressInterval = TimeSpan.FromMilliseconds(250),
+        };
+
+        _cancellation = new CancellationTokenSource();
+        JumpCount = 0;
+        IsActivationKeyDown = false;
+        IsCs2Foreground = false;
+        Phase = BunnyHopPhase.Ready;
+        IsRunning = true;
+        SetStatus(true, $"Đã bật. Giữ {SelectedActivationKey.Name} để tool mô phỏng các nhịp Space.");
+
+        try
+        {
+            var session = _engine.RunAsync(options, _progress, _cancellation.Token);
+            _session = session;
+            var outcome = await session.ConfigureAwait(true);
+
+            if (outcome == BunnyHopOutcome.Failed)
+            {
+                Phase = BunnyHopPhase.Failed;
+                SetStatus(false, "Không thể theo dõi phím hoặc mô phỏng Space. Hãy thử chạy lại tool.");
+            }
+            else
+            {
+                Phase = BunnyHopPhase.Stopped;
+                SetStatus(true, $"Đã dừng sau {JumpCount:N0} nhịp nhảy.");
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            Phase = BunnyHopPhase.Stopped;
+            SetStatus(true, $"Đã dừng sau {JumpCount:N0} nhịp nhảy.");
+        }
+        catch (Exception ex)
+        {
+            Phase = BunnyHopPhase.Failed;
+            SetStatus(false, $"Lỗi không mong muốn: {ex.Message}");
+        }
+        finally
+        {
+            IsRunning = false;
+            _session = null;
+            _cancellation?.Dispose();
+            _cancellation = null;
+        }
+    }
+
+    [RelayCommand(CanExecute = nameof(IsRunning))]
+    private void Stop()
+    {
+        _cancellation?.Cancel();
+        SetStatus(true, "Đang dừng an toàn…");
+    }
+
+    private void Apply(BunnyHopUpdate update)
+    {
+        Phase = update.Phase;
+        JumpCount = update.JumpCount;
+        IsActivationKeyDown = update.IsActivationKeyDown;
+        IsCs2Foreground = update.IsCs2Foreground;
+
+        if (!string.IsNullOrWhiteSpace(update.Message))
+        {
+            SetStatus(update.Phase != BunnyHopPhase.Failed, update.Message);
+        }
+    }
+
+    private void SetStatus(bool succeeded, string message)
+    {
+        LastOperationSucceeded = succeeded;
+        StatusMessage = message;
+    }
+}

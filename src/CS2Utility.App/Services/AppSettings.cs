@@ -29,4 +29,10 @@ public sealed record AppSettings
     public bool GuardSteamPopups { get; set; } = true;
 
     public bool ShowGameOutput { get; set; }
+
+    /// <summary>
+    /// Bấm nút đóng thì thu xuống khay hệ thống thay vì thoát hẳn. Mặc định TẮT: đổi
+    /// hành vi của nút đóng mà không hỏi sẽ làm người đang dùng quen tay bối rối.
+    /// </summary>
+    public bool MinimizeToTrayOnClose { get; set; }
 }

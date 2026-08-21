@@ -108,13 +108,14 @@ public partial class AutoConnectViewModel : ObservableObject
         IAutoConnectEngine engine,
         IClipboardService clipboard,
         IAppSettingsStore settingsStore,
+        AppSettings settings,
         ISystemTweakService systemTweaks)
     {
         _engine = engine;
         _clipboard = clipboard;
         _settingsStore = settingsStore;
         _systemTweaks = systemTweaks;
-        _settings = settingsStore.Load();
+        _settings = settings;
 
         // Được tạo trên thread UI (DI chạy trong OnStartup) nên Progress<T> tự
         // marshal mọi cập nhật về đúng thread — ViewModel không cần Dispatcher.
@@ -140,9 +141,9 @@ public partial class AutoConnectViewModel : ObservableObject
     public IReadOnlyList<AutoConnectModeOption> ModeOptions { get; } =
     [
         new(AutoConnectMode.Auto, "Tự động", "Thử VConsole → netcon, không được thì dùng Steam. Nên để mặc định."),
-        new(AutoConnectMode.VConsole, "VConsole", "Gửi thẳng vào console game qua -vconsole. Im lặng tuyệt đối, không popup."),
+        new(AutoConnectMode.VConsole, "VConsole", "Cổng -vconsole. Bản CS2 bán lẻ trên Windows KHÔNG mở cổng này."),
         new(AutoConnectMode.Netcon, "netcon", "Cổng -netconport. CS2 trên Windows không mở cổng này."),
-        new(AutoConnectMode.Steam, "Steam", "steam://connect + đọc console.log (-condebug). Phương án cuối."),
+        new(AutoConnectMode.Steam, "Steam", "steam://connect + đọc console.log (-condebug). Cách chạy được trên Windows."),
     ];
 
     /// <summary>Nhật ký hiển thị, cũ nhất ở trên.</summary>

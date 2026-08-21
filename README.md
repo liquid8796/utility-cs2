@@ -1,8 +1,8 @@
 # CS2 Utility
 
-Bộ công cụ desktop cho **Counter-Strike 2** trên Windows 10/11 — tối ưu hiệu năng và tự động vào server community đang đầy, giao diện WPF dark theme hiện đại.
+Bộ công cụ desktop cho **Counter-Strike 2** trên Windows 10/11 — tối ưu hiệu năng, luyện movement và tự động vào server community đang đầy, giao diện WPF dark theme hiện đại.
 
-![.NET 10](https://img.shields.io/badge/.NET-10.0-blueviolet) ![WPF](https://img.shields.io/badge/UI-WPF-blue) ![Tests](https://img.shields.io/badge/tests-83%20passed-brightgreen)
+![.NET 10](https://img.shields.io/badge/.NET-10.0-blueviolet) ![WPF](https://img.shields.io/badge/UI-WPF-blue) ![Tests](https://img.shields.io/badge/tests-133%20passed-brightgreen)
 
 ## Tính năng
 
@@ -11,6 +11,13 @@ Bộ công cụ desktop cho **Counter-Strike 2** trên Windows 10/11 — tối �
 - **Giới hạn FPS** (cách hiệu quả nhất để giảm nhiệt GPU) + **hạ độ phân giải 4:3** kiểu pro player.
 - Ghi `autoexec.cfg` (fps_max, low latency) và sinh **launch options** để dán vào Steam.
 - Tinh chỉnh Windows: power plan Ultimate/High Performance, mở nhanh Game Mode & GPU scheduling.
+
+### 🐇 Tab Bunny Hop
+- Giữ **Mouse 4** (mặc định) hoặc Mouse 5 để tool tự phát các nhịp Space DOWN/UP; thả phím là dừng ngay.
+- Ba profile **6 / 8 / 12 ms**; preset `Tối ưu · 8 ms` ưu tiên nhịp dày và ổn định mà không đọc trạng thái nhân vật.
+- Chỉ chạy khi cửa sổ Counter-Strike 2 đang foreground theo mặc định; Alt+Tab sẽ tạm ngừng và mọi đường dừng đều cưỡng bức nhả Space.
+- Có trạng thái live, bộ đếm nhịp và tự phát hiện khi Windows từ chối input do chênh lệch quyền chạy.
+- Đây là input assist, không tự điều khiển strafe và không thể bảo đảm mọi cú tiếp đất trên mọi tickrate/FPS. Chỉ dùng offline, luyện tập hoặc trên community server cho phép.
 
 ### 🌐 Tab Vào server
 Tự động gửi lại `connect <ip>` tới server community đang đầy cho tới khi có suất, rồi **kêu bíp** báo bạn. Chạy ngầm nên bạn cứ làm việc khác.
@@ -30,10 +37,17 @@ Tự động gửi lại `connect <ip>` tới server community đang đầy cho 
 - Nhật ký hiển thị theo màu mức độ, tự cuộn, kèm log đầy đủ ghi ra `%LOCALAPPDATA%\CS2Utility\logs\autoconnect.log`.
 - Nhớ server gần đây và mọi tuỳ chọn trong `%APPDATA%\CS2Utility\settings.json`.
 
+### ⚙ Tab Cài đặt
+Tuỳ chọn của bản thân app, ghi ngay xuống `%APPDATA%\CS2Utility\settings.json` lúc gạt công tắc (tab này không có nút Lưu).
+
+- **Bấm nút đóng thì thu xuống khay hệ thống** — mặc định TẮT. Bật lên thì nút ✕ chỉ giấu cửa sổ, app chạy tiếp dưới khay nên phiên tự vào server hay bunny hop không bị ngắt. Nhấp đúp icon ở khay để mở lại, chuột phải → *Thoát* để tắt hẳn (vẫn chạy đủ trình tự dọn dẹp).
+- Cửa sổ chỉ được giấu **sau khi** chắc chắn icon đã nằm trong khay; tạo icon thất bại thì nút đóng quay về thoát như thường, không bao giờ để app biến mất mà không có đường gọi lại.
+- **Chỉ một bản chạy mỗi phiên đăng nhập.** Mở app lần nữa (shortcut, taskbar) không tạo cửa sổ thứ hai mà gọi bản đang chạy ra trước mặt — kể cả khi nó đang ẩn dưới khay — rồi tự thoát. Nếu không có chốt này, bản ẩn dưới khay là vô hình nên rất dễ mở trùng và có hai bản cùng lái auto connect. App bị kill/crash vẫn mở lại được bình thường.
+
 ### 🛡 An toàn
-- Chỉ đọc/ghi file config Valve chính thức hỗ trợ (`autoexec.cfg`, `cs2_video.txt`).
+- Các tính năng cấu hình chỉ đọc/ghi file Valve chính thức hỗ trợ (`autoexec.cfg`, `cs2_video.txt`).
 - Tab Vào server chỉ dùng cơ chế chính chủ của Valve: console VConsole2, `-netconport` và `steam://connect`. **Không** đọc/ghi tiến trình game, không mở handle tới `cs2.exe`.
-- **Không** inject, **không** đọc/ghi bộ nhớ game, **không** giả lập phím.
+- **Không** inject và **không** đọc/ghi bộ nhớ game. Riêng Bunny Hop mô phỏng scan code Space bằng `SendInput` của Windows, chỉ sau khi người dùng chủ động bấm Bắt đầu và giữ phím kích hoạt.
 - Bộ chắn popup chỉ đụng vào cửa sổ thuộc `steam.exe` / `steamwebhelper.exe`, và *đẩy ra ngoài màn hình* chứ không đóng ngay — vì chính cửa sổ Game Info là thứ chuyển lệnh join sang game.
 - Tự động **backup** (`.bak` kèm timestamp) trước mọi lần ghi config.
 - Từ chối ghi cài đặt video khi CS2 đang chạy (tránh bị game ghi đè).
@@ -46,24 +60,27 @@ CS2Utility.slnx
 ├── src/
 │   ├── CS2Utility.Core/          # Class library thuần logic — không phụ thuộc UI
 │   │   ├── Models/               # Cs2Installation, PerformancePreset, ServerAddress,
-│   │   │                         # AutoConnectOptions, OperationResult
-│   │   ├── Abstractions/         # ICs2Locator, IAutoexecService, IAutoConnectEngine, …
+│   │   │                         # AutoConnectOptions, BunnyHopOptions, OperationResult
+│   │   ├── Abstractions/         # ICs2Locator, IAutoConnectEngine, IBunnyHopEngine, …
 │   │   └── Services/
 │   │       ├── (chung)           # SteamCs2Locator, AutoexecService, VideoConfigService, …
-│   │       └── AutoConnect/      # AutoConnectEngine + Session, VConsoleProtocol,
+│   │       ├── AutoConnect/      # AutoConnectEngine + Session, VConsoleProtocol,
 │   │                             # VConsole/Netcon transport, ConsoleLogTail,
 │   │                             # ConsoleLineClassifier, SteamPopupGuard
+│   │       └── BunnyHop/         # Engine nhịp, foreground guard, Windows SendInput
 │   └── CS2Utility.App/           # WPF app (.NET 10)
 │       ├── ViewModels/           # MVVM — CommunityToolkit.Mvvm (source generators)
-│       ├── Views/                # MainWindow + 3 trang (DataTemplate map VM → View)
+│       ├── Views/                # MainWindow + 5 trang (DataTemplate map VM → View)
 │       ├── Themes/Theme.xaml     # Design system: màu, typography, controls restyle
 │       ├── Themes/Logo.xaml      # Logo vector — nguồn duy nhất của bộ nhận diện
 │       ├── Assets/               # cs2utility.ico (sinh ra từ Logo.xaml)
 │       ├── Behaviors/            # PasswordBoxAssist (bind được PasswordBox.Password)
-│       └── Services/             # ClipboardService, JsonAppSettingsStore, AppPaths
+│       └── Services/             # ClipboardService, JsonAppSettingsStore, AppPaths,
+│                                 # TrayIcon (NotifyIcon ở khay hệ thống)
 ├── tests/
-│   └── CS2Utility.Core.Tests/    # xUnit — 83 tests, gồm test tích hợp chạy engine
-│                                 # qua một VConsole server giả trên loopback
+│   ├── CS2Utility.Core.Tests/    # xUnit — 133 tests: config, AutoConnect, BunnyHop
+│   │                             # và VConsole server giả trên loopback
+│   └── CS2Utility.App.Tests/     # xUnit — 8 tests: cấu hình app + sơ đồ DI
 └── tools/
     └── IconGen/                  # Sinh .ico nhiều độ phân giải từ Logo.xaml
 ```

@@ -20,6 +20,14 @@ public sealed class AutoConnectEngineTests
         public Cs2Installation? Locate() => null;
     }
 
+    /// <summary>
+    /// Engine với "CS2 có đang chạy không" do test quyết định. Mặc định là KHÔNG chạy: máy
+    /// chạy test có thể đang mở CS2 thật, mà nếu engine tin điều đó nó sẽ bỏ cổng console
+    /// rồi lui về chế độ Steam — tức bắn steam://connect thật ra ngoài giữa lúc chạy test.
+    /// </summary>
+    private static AutoConnectEngine NewEngine(bool cs2Running = false) =>
+        new(new NoCs2Locator(), () => cs2Running);
+
     private static AutoConnectOptions OptionsFor(int port) => new()
     {
         Server = new ServerAddress(TestHost, 27015),
@@ -69,7 +77,7 @@ public sealed class AutoConnectEngineTests
         });
 
         var (progress, updates) = Recorder();
-        var engine = new AutoConnectEngine(new NoCs2Locator());
+        var engine = NewEngine();
 
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var outcome = await engine.RunAsync(OptionsFor(server.Port), progress, cts.Token);
@@ -94,7 +102,7 @@ public sealed class AutoConnectEngineTests
         });
 
         var (progress, _) = Recorder();
-        var engine = new AutoConnectEngine(new NoCs2Locator());
+        var engine = NewEngine();
 
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var outcome = await engine.RunAsync(OptionsFor(server.Port), progress, cts.Token);
@@ -115,7 +123,7 @@ public sealed class AutoConnectEngineTests
         });
 
         var (progress, _) = Recorder();
-        var engine = new AutoConnectEngine(new NoCs2Locator());
+        var engine = NewEngine();
         var options = OptionsFor(server.Port) with { MaxAttempts = 3 };
 
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
@@ -137,7 +145,7 @@ public sealed class AutoConnectEngineTests
         });
 
         var (progress, updates) = Recorder();
-        var engine = new AutoConnectEngine(new NoCs2Locator());
+        var engine = NewEngine();
         var options = OptionsFor(server.Port) with { RetryDelay = TimeSpan.FromSeconds(5) };
 
         using var cts = new CancellationTokenSource();
@@ -169,7 +177,7 @@ public sealed class AutoConnectEngineTests
         });
 
         var (progress, _) = Recorder();
-        var engine = new AutoConnectEngine(new NoCs2Locator());
+        var engine = NewEngine();
         // Dấu nháy kép phải bị loại bỏ, nếu không lệnh console sẽ vỡ.
         var options = OptionsFor(server.Port) with { Password = "se\"cret" };
 
@@ -201,7 +209,7 @@ public sealed class AutoConnectEngineTests
         });
 
         var (progress, _) = Recorder();
-        var engine = new AutoConnectEngine(new NoCs2Locator());
+        var engine = NewEngine();
 
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var outcome = await engine.RunAsync(OptionsFor(server.Port), progress, cts.Token);
@@ -239,7 +247,7 @@ public sealed class AutoConnectEngineTests
         });
 
         var (progress, _) = Recorder();
-        var engine = new AutoConnectEngine(new NoCs2Locator());
+        var engine = NewEngine();
 
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var outcome = await engine.RunAsync(OptionsFor(server.Port), progress, cts.Token);
@@ -266,7 +274,7 @@ public sealed class AutoConnectEngineTests
         });
 
         var (progress, updates) = Recorder();
-        var engine = new AutoConnectEngine(new NoCs2Locator());
+        var engine = NewEngine();
         var options = OptionsFor(server.Port) with
         {
             StayConnected = true,
@@ -304,7 +312,7 @@ public sealed class AutoConnectEngineTests
         });
 
         var (progress, _) = Recorder();
-        var engine = new AutoConnectEngine(new NoCs2Locator());
+        var engine = NewEngine();
         var options = OptionsFor(server.Port) with { AttemptTimeout = TimeSpan.FromSeconds(60) };
 
         // Nếu grace vẫn nuốt lỗi, ba lượt sẽ tốn 180s và test này timeout.
@@ -331,7 +339,7 @@ public sealed class AutoConnectEngineTests
         });
 
         var (progress, updates) = Recorder();
-        var engine = new AutoConnectEngine(new NoCs2Locator());
+        var engine = NewEngine();
         var options = OptionsFor(server.Port) with
         {
             AttemptTimeout = TimeSpan.FromSeconds(3),
@@ -363,7 +371,7 @@ public sealed class AutoConnectEngineTests
         });
 
         var (progress, _) = Recorder();
-        var engine = new AutoConnectEngine(new NoCs2Locator());
+        var engine = NewEngine();
         var options = OptionsFor(server.Port) with { AttemptTimeout = TimeSpan.FromSeconds(3) };
 
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
@@ -410,7 +418,7 @@ public sealed class AutoConnectEngineTests
         });
 
         var (progress, updates) = Recorder();
-        var engine = new AutoConnectEngine(new NoCs2Locator());
+        var engine = NewEngine();
 
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(40));
         var outcome = await engine.RunAsync(OptionsFor(server.Port), progress, cts.Token);
@@ -449,7 +457,7 @@ public sealed class AutoConnectEngineTests
         });
 
         var (progress, _) = Recorder();
-        var engine = new AutoConnectEngine(new NoCs2Locator());
+        var engine = NewEngine();
 
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         var outcome = await engine.RunAsync(OptionsFor(server.Port), progress, cts.Token);
@@ -459,10 +467,71 @@ public sealed class AutoConnectEngineTests
     }
 
     [Fact]
-    public async Task RunAsync_ConsoleUnreachable_KeepsRetryingUntilCancelled()
+    public async Task RunAsync_RealTeardownBurstThenServerFull_DoesNotReportJoined()
     {
+        // Ca thật lấy từ console.log của người dùng: lệnh `connect` khiến CS2 tháo phiên
+        // đang chạy trước đã. Tràng dòng tháo phiên chứa cả SIGNONSTATE_FULL (báo nhầm
+        // "đã vào") lẫn NETWORK_DISCONNECT_* (báo nhầm "thất bại"), trong khi câu trả lời
+        // thật — SERVERFULL — mãi ~1 giây sau mới tới.
+        string[] teardown =
+        [
+            "[Client] Disconnecting from server: NETWORK_DISCONNECT_LOOPDEACTIVATE",
+            "[SteamNetSockets] [#1794395251 pipe 'server'] closed by app, linger requested but not needed (2055) NETWORK_DISCONNECT_LOOPDEACTIVATE",
+            "[Server] SV:  Server shutting down: NETWORK_DISCONNECT_LOOPDEACTIVATE (55)",
+            "[Server] Disconnect client 'WhosYourDaddy' from server: NETWORK_DISCONNECT_SHUTDOWN (Server shutdown)",
+            "[SignonState] Client 0 'WhosYourDaddy' signon state SIGNONSTATE_FULL -> SIGNONSTATE_NONE",
+            "[Client] Sending connect to " + TestHost + ":27015",
+            "[Client] Received S2C_CHALLENGE [0 auth 3] from " + TestHost + ":27015",
+        ];
+
+        var inside = false;
+
+        await using var server = new FakeVConsoleServer((command, connectCount) =>
+        {
+            if (command.StartsWith("connect ", StringComparison.Ordinal))
+            {
+                if (connectCount < 3)
+                {
+                    return
+                    [
+                        .. teardown,
+                        $"[Client] Disconnected from server: NETWORK_DISCONNECT_REJECT_SERVERFULL (Failed to connect to {TestHost}:27015. (2135) NETWORK_DISCONNECT_REJECT_SERVERFULL)",
+                    ];
+                }
+
+                inside = true;
+                return [.. teardown, "[SignonState] CL:  signon state SIGNONSTATE_PRESPAWN -> SIGNONSTATE_FULL"];
+            }
+
+            if (command == "status")
+            {
+                return inside
+                    ? ["hostname: fake", $"udp/ip  : {TestHost}:27015", "players : 20 humans"]
+                    : ["hostname: fake", "Not connected to a server."];
+            }
+
+            return command.StartsWith("echo ", StringComparison.Ordinal) ? [command[5..]] : [];
+        });
+
         var (progress, updates) = Recorder();
-        var engine = new AutoConnectEngine(new NoCs2Locator());
+        var engine = NewEngine();
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(40));
+        var outcome = await engine.RunAsync(OptionsFor(server.Port), progress, cts.Token);
+
+        Assert.Equal(AutoConnectOutcome.Joined, outcome);
+        // Phải thử tới lần thứ 3 — lần đầu tiên server thật sự cho vào.
+        Assert.Equal(3, server.ConnectCount);
+        // Và phải báo đúng lý do chờ, chứ không phải nuốt nó thành "kết nối thất bại".
+        Assert.Contains(updates, u => u.Entry?.Text.Contains("ĐẦY", StringComparison.Ordinal) == true);
+    }
+
+    [Fact]
+    public async Task RunAsync_ConsoleUnreachableAndCs2NotRunning_KeepsRetryingUntilCancelled()
+    {
+        // CS2 chưa bật thì cổng đóng là đương nhiên — người dùng đang mở game, phải chờ.
+        var (progress, updates) = Recorder();
+        var engine = NewEngine(cs2Running: false);
 
         // Cổng 1 chắc chắn không có VConsole nào lắng nghe.
         var options = OptionsFor(1);
@@ -472,5 +541,44 @@ public sealed class AutoConnectEngineTests
 
         Assert.Equal(AutoConnectOutcome.Stopped, outcome);
         Assert.Contains(updates, u => u.Entry?.Level == AutoConnectLogLevel.Warning);
+        Assert.DoesNotContain(
+            updates,
+            u => u.Entry?.Text.Contains("không mở cổng console", StringComparison.Ordinal) == true);
+    }
+
+    [Fact]
+    public async Task RunAsync_Cs2RunningButNoConsolePort_StopsWaitingInsteadOfLoopingForever()
+    {
+        // Ca thật người dùng gặp: đã thêm -vconsole, CS2 đang chạy, nhưng bản CS2 bán lẻ
+        // trên Windows không mở cổng TCP nào. Trước đây engine thử lại mỗi 3 giây VÔ TẬN
+        // kèm lời khuyên "hãy thêm -vconsole" — thứ người dùng đã làm rồi. Giờ nó phải
+        // kết luận là không có cổng và chuyển phương án.
+        var (progress, updates) = Recorder();
+        var engine = NewEngine(cs2Running: true);
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+
+        // Dừng ngay khi engine đưa ra kết luận: nếu để chạy tiếp nó sẽ lui về chế độ Steam
+        // và bắn steam://connect thật. Progress được báo đồng bộ nên huỷ ở đây là kịp.
+        var diagnosed = false;
+        var watcher = new SynchronousProgress(update =>
+        {
+            progress.Report(update);
+            if (update.Entry?.Text.Contains("không mở cổng console", StringComparison.Ordinal) == true)
+            {
+                diagnosed = true;
+                cts.Cancel();
+            }
+        });
+
+        var outcome = await engine.RunAsync(OptionsFor(1), watcher, cts.Token);
+
+        Assert.True(diagnosed, "Engine phải nói rõ là CS2 đang chạy mà không có cổng console.");
+        Assert.Equal(AutoConnectOutcome.Stopped, outcome);
+
+        // Và phải nói đúng sự thật, chứ không đổ cho người dùng quên -vconsole.
+        Assert.Contains(
+            updates,
+            u => u.Entry?.Text.Contains("kể cả khi Launch Options đã có -vconsole", StringComparison.Ordinal) == true);
     }
 }

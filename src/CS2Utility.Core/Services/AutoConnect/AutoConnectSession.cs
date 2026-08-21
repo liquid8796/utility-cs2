@@ -40,6 +40,10 @@ internal sealed class AutoConnectSession : IAsyncDisposable
     private static readonly TimeSpan FirstProbeDelay = TimeSpan.FromSeconds(8);
     private static readonly TimeSpan OutputCheckDelay = TimeSpan.FromSeconds(20);
     private static readonly TimeSpan AutoModeConnectTimeout = TimeSpan.FromSeconds(8);
+
+    /// <summary>CS2 đã chạy được ngần này mà cổng console vẫn đóng thì coi như không có cổng.</summary>
+    private static readonly TimeSpan ConsolePortGrace = TimeSpan.FromSeconds(10);
+
     private static readonly TimeSpan ReconnectInterval = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan ConsoleLogWaitInterval = TimeSpan.FromSeconds(3);
 
@@ -48,6 +52,7 @@ internal sealed class AutoConnectSession : IAsyncDisposable
     private readonly AutoConnectOptions _options;
     private readonly ICs2Locator _locator;
     private readonly IProgress<AutoConnectUpdate> _progress;
+    private readonly Func<bool> _isCs2Running;
     private readonly Stopwatch _clock = Stopwatch.StartNew();
 
     private readonly Channel<ConsoleSignal> _console = Channel.CreateUnbounded<ConsoleSignal>(
@@ -57,6 +62,8 @@ internal sealed class AutoConnectSession : IAsyncDisposable
     private ConsoleLogTail? _tail;
     private SteamPopupGuard? _popupGuard;
     private StreamWriter? _logFile;
+
+    private readonly ConsolePortWaiter _portWaiter = new(ConsolePortGrace);
 
     private AutoConnectMode _mode;
     private AutoConnectPhase _phase = AutoConnectPhase.Preparing;
@@ -69,11 +76,13 @@ internal sealed class AutoConnectSession : IAsyncDisposable
     public AutoConnectSession(
         AutoConnectOptions options,
         ICs2Locator locator,
-        IProgress<AutoConnectUpdate> progress)
+        IProgress<AutoConnectUpdate> progress,
+        Func<bool> isCs2Running)
     {
         _options = options;
         _locator = locator;
         _progress = progress;
+        _isCs2Running = isCs2Running;
         _mode = options.Mode;
     }
 
@@ -142,11 +151,7 @@ internal sealed class AutoConnectSession : IAsyncDisposable
             var timeout = _mode == AutoConnectMode.Auto ? AutoModeConnectTimeout : (TimeSpan?)null;
             if (!await EnsureConnectedAsync(timeout, cancellationToken).ConfigureAwait(false))
             {
-                Log(
-                    AutoConnectLogLevel.Warning,
-                    $"Không mở được VConsole (cổng {_options.VConsolePort}, cần launch option -vconsole) " +
-                    $"lẫn netcon (cổng {_options.NetconPort}). Chuyển sang chế độ Steam.");
-                await SetupSteamModeAsync(cancellationToken).ConfigureAwait(false);
+                await FallBackToSteamAsync(cancellationToken).ConfigureAwait(false);
             }
             else
             {
@@ -164,7 +169,10 @@ internal sealed class AutoConnectSession : IAsyncDisposable
                 catch (ConsoleDisconnectedException)
                 {
                     await DropTransportAsync().ConfigureAwait(false);
-                    await EnsureConnectedAsync(null, cancellationToken).ConfigureAwait(false);
+                    if (!await EnsureConnectedAsync(null, cancellationToken).ConfigureAwait(false))
+                    {
+                        await FallBackToSteamAsync(cancellationToken).ConfigureAwait(false);
+                    }
                 }
             }
         }
@@ -182,9 +190,12 @@ internal sealed class AutoConnectSession : IAsyncDisposable
             // Một lần send lỗi giữa chừng làm rơi transport, và tín hiệu đứt kênh có thể
             // đã bị DropTransportAsync xả mất — nếu không nối lại ở đây, mọi lần thử sau
             // chỉ quay vòng vô ích mà không có lệnh nào tới được game.
-            if (_mode != AutoConnectMode.Steam)
+            if (_mode != AutoConnectMode.Steam &&
+                !await EnsureConnectedAsync(null, cancellationToken).ConfigureAwait(false))
             {
-                await EnsureConnectedAsync(null, cancellationToken).ConfigureAwait(false);
+                // Cổng console không bao giờ mở — bỏ qua kết quả ở đây là quay vòng vô tận
+                // mà không lệnh nào tới được game (đúng cái bẫy người dùng gặp phải).
+                await FallBackToSteamAsync(cancellationToken).ConfigureAwait(false);
             }
 
             bool joined;
@@ -201,7 +212,11 @@ internal sealed class AutoConnectSession : IAsyncDisposable
                 }
 
                 Log(AutoConnectLogLevel.Warning, "Mất kết nối console (CS2 đóng hoặc khởi động lại?). Đang kết nối lại...");
-                await EnsureConnectedAsync(null, cancellationToken).ConfigureAwait(false);
+                if (!await EnsureConnectedAsync(null, cancellationToken).ConfigureAwait(false))
+                {
+                    await FallBackToSteamAsync(cancellationToken).ConfigureAwait(false);
+                }
+
                 continue;
             }
 
@@ -515,6 +530,7 @@ internal sealed class AutoConnectSession : IAsyncDisposable
             {
                 if (await TryConnectAsync(kind, cancellationToken).ConfigureAwait(false))
                 {
+                    _portWaiter.Reset();
                     return true;
                 }
             }
@@ -524,13 +540,23 @@ internal sealed class AutoConnectSession : IAsyncDisposable
                 return false;
             }
 
+            if (_portWaiter.ShouldGiveUp(_isCs2Running(), _clock.Elapsed))
+            {
+                Log(
+                    AutoConnectLogLevel.Warning,
+                    $"CS2 đang chạy nhưng không mở cổng console nào (đã thử vconsole {_options.VConsolePort} " +
+                    $"và netcon {_options.NetconPort}). Bản CS2 bán lẻ trên Windows KHÔNG mở các cổng này, " +
+                    "kể cả khi Launch Options đã có -vconsole — nên chờ thêm cũng vô ích.");
+                return false;
+            }
+
             if (!announced)
             {
                 announced = true;
                 Log(
                     AutoConnectLogLevel.Warning,
-                    $"Chưa mở được console của CS2 (cổng {_options.VConsolePort}). " +
-                    "Hãy chắc chắn CS2 đang chạy với launch option -vconsole. Đang thử lại mỗi 3 giây...");
+                    $"Chưa nối được console của CS2 (cổng {_options.VConsolePort}). " +
+                    "Nếu game chưa bật thì mở game lên, tool sẽ tự nối. Đang thử lại mỗi 3 giây...");
             }
 
             await Task.Delay(ReconnectInterval, cancellationToken).ConfigureAwait(false);
@@ -679,13 +705,15 @@ internal sealed class AutoConnectSession : IAsyncDisposable
     /// <returns>false chỉ khi server thật sự từ chối trong cửa sổ chờ.</returns>
     private async Task<bool> ConfirmJoinedAsync(CancellationToken cancellationToken)
     {
-        if (!_consoleEchoes || _mode == AutoConnectMode.Steam)
+        // Có kênh vọng lệnh thì hỏi status song song: nó xác nhận sớm là khỏi chờ hết cửa
+        // sổ. Không có (chế độ Steam đọc console.log, netcon câm) thì vẫn phải nín thở
+        // NGHE — dòng từ chối của server tới SAU dòng báo "đã vào", bỏ qua cửa sổ này là
+        // ăn mừng trong khi người chơi vẫn đứng ngoài.
+        var canProbe = _consoleEchoes && _mode != AutoConnectMode.Steam;
+        if (canProbe)
         {
-            return true;   // không có kênh hỏi lại — giữ nguyên cách cũ
+            await SendProbeAsync(cancellationToken).ConfigureAwait(false);
         }
-
-        // Hỏi status song song: nếu nó xác nhận sớm thì khỏi phải chờ hết cửa sổ.
-        await SendProbeAsync(cancellationToken).ConfigureAwait(false);
 
         var deadline = _clock.Elapsed + JoinConfirmWindow;
         var inProbe = false;
@@ -705,6 +733,13 @@ internal sealed class AutoConnectSession : IAsyncDisposable
             {
                 Log(AutoConnectLogLevel.Warning, $"Tưởng đã vào nhưng server từ chối: {line.Trim()}");
                 return false;
+            }
+
+            if (!canProbe)
+            {
+                // Không gửi được `status` thì không có mốc sentinel nào để chờ — chỉ nghe
+                // ngóng cho hết cửa sổ.
+                continue;
             }
 
             if (line.Contains(SentinelBegin, StringComparison.Ordinal))
@@ -806,16 +841,42 @@ internal sealed class AutoConnectSession : IAsyncDisposable
     }
 
     // ------------------------------------------------------------------ chế độ steam
+    /// <summary>
+    /// Không nối được kênh console trực tiếp — lui về steam://connect. Gọi lại khi đã ở
+    /// chế độ Steam là vô hại, nên mọi nhánh lỗi đều có thể gọi mà không cần tự kiểm tra.
+    /// </summary>
+    private async Task FallBackToSteamAsync(CancellationToken cancellationToken)
+    {
+        if (_mode == AutoConnectMode.Steam)
+        {
+            return;
+        }
+
+        Log(
+            AutoConnectLogLevel.Warning,
+            $"Không nối được kênh console trực tiếp (vconsole {_options.VConsolePort}, " +
+            $"netcon {_options.NetconPort}). Chuyển sang chế độ Steam.");
+
+        await SetupSteamModeAsync(cancellationToken).ConfigureAwait(false);
+    }
+
     private async Task SetupSteamModeAsync(CancellationToken cancellationToken)
     {
         _mode = AutoConnectMode.Steam;
         StartPopupGuard(cancellationToken);
 
+        if (_popupGuard is { } guard)
+        {
+            // Chặn popup dựa trên WinEvent hook — phải chờ hook sống hẳn rồi mới được bắn
+            // steam://connect đầu tiên, không thì đúng popup đầu tiên lọt lưới.
+            await guard.Ready.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+
         Log(
             AutoConnectLogLevel.Warning,
             "Chế độ Steam dùng steam://connect nên Steam sẽ mở hộp thoại 'Game Info' mỗi lần thử. " +
             (_popupGuard is not null
-                ? "Bộ chắn popup đang bật và sẽ dọn hộ bạn."
+                ? "Bộ chắn popup đang bật và sẽ chặn hộ bạn."
                 : "Bộ chắn popup đang TẮT nên hộp thoại sẽ hiện lên.") +
             " Muốn hoàn toàn không popup: thêm -vconsole vào Launch Options rồi khởi động lại CS2.");
 

@@ -53,12 +53,20 @@ public partial class BunnyHopViewModel : ObservableObject
     private BunnyHopActivationOption _selectedActivationKey = ActivationKeys[0];
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(PhaseDetail), nameof(AutoStrafeStatus))]
+    private bool _autoStrafeEnabled;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(PhaseDetail), nameof(VisualLandingStatus))]
+    private bool _visualLandingEstimateEnabled;
+
+    [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsIdle), nameof(PhaseText), nameof(PhaseDetail))]
     [NotifyCanExecuteChangedFor(nameof(StartCommand), nameof(StopCommand))]
     private bool _isRunning;
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(PhaseText), nameof(PhaseDetail))]
+    [NotifyPropertyChangedFor(nameof(PhaseText), nameof(PhaseDetail), nameof(AutoStrafeStatus), nameof(VisualLandingStatus))]
     private BunnyHopPhase? _phase;
 
     [ObservableProperty]
@@ -71,6 +79,33 @@ public partial class BunnyHopViewModel : ObservableObject
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(PhaseDetail))]
     private bool _isCs2Foreground;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(AutoStrafeStatus), nameof(PhaseDetail))]
+    private bool _isForwardKeyDown;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(AutoStrafeStatus))]
+    private MovementKeys _movementKeys;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(VisualLandingStatus))]
+    private VisualLandingState _visualLandingState;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(VisualLandingStatus))]
+    private double _visualConfidence;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(VisualLandingStatus))]
+    private bool _isVisualLandingSupported = true;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(VisualLandingStatus))]
+    private bool _isVisualLandingSignalValid;
+
+    [ObservableProperty]
+    private long _adaptiveJumpCount;
 
     [ObservableProperty]
     private string _statusMessage = string.Empty;
@@ -93,6 +128,33 @@ public partial class BunnyHopViewModel : ObservableObject
 
     public bool IsIdle => !IsRunning;
 
+    public string AutoStrafeStatus => !AutoStrafeEnabled
+        ? "Đang tắt"
+        : Phase is BunnyHopPhase.WaitingForGame or BunnyHopPhase.Paused
+            ? "Chờ CS2 ở foreground"
+            : Phase != BunnyHopPhase.Active
+                ? "Chờ bạn giữ phím kích hoạt"
+                : IsForwardKeyDown
+                    ? "Hãy thả W để ghép strafe"
+                    : MovementKeys switch
+                    {
+                        MovementKeys.Left => "Chuột trái + A",
+                        MovementKeys.Right => "Chuột phải + D",
+                        _ => "Chờ bạn xoay chuột",
+                    };
+
+    public string VisualLandingStatus => !VisualLandingEstimateEnabled
+        ? "Đang tắt"
+        : !IsVisualLandingSupported
+            ? "Thiết bị không hỗ trợ · nhịp cố định"
+            : Phase != BunnyHopPhase.Active
+                ? "Chờ bạn giữ phím kích hoạt"
+                : !IsVisualLandingSignalValid
+                    ? "Tín hiệu không chắc · nhịp cố định"
+                    : VisualLandingState == VisualLandingState.ContactLikely
+                        ? $"Tín hiệu tiếp đất · điểm heuristic {VisualConfidence:P0}"
+                        : "Đang ước lượng · có fallback";
+
     public string PhaseText => Phase switch
     {
         BunnyHopPhase.WaitingForGame => "Đang chờ CS2",
@@ -106,14 +168,26 @@ public partial class BunnyHopViewModel : ObservableObject
 
     public string PhaseDetail => Phase switch
     {
-        BunnyHopPhase.Active => $"Đang giữ {SelectedActivationKey.Name} · nhịp {SelectedCadence.Interval.TotalMilliseconds:0} ms",
+        BunnyHopPhase.Active => ActivePhaseDetail(),
         BunnyHopPhase.WaitingForGame => "Đưa cửa sổ CS2 lên foreground để tool sẵn sàng.",
         BunnyHopPhase.Ready when !IsActivationKeyDown => $"Giữ {SelectedActivationKey.Name} để bắt đầu nhảy.",
         BunnyHopPhase.Paused => "CS2 không ở foreground — nhịp nhảy đã tự dừng.",
-        BunnyHopPhase.Failed => "Không thể theo dõi phím hoặc mô phỏng nhịp Space.",
+        BunnyHopPhase.Failed => "Không thể khởi tạo input hoặc mô phỏng Space/A/D.",
         BunnyHopPhase.Stopped => "Bạn có thể thay đổi cấu hình và bắt đầu phiên mới.",
         _ => $"Mở CS2, bấm Bắt đầu rồi giữ {SelectedActivationKey.Name} khi cần nhảy.",
     };
+
+    private string ActivePhaseDetail()
+    {
+        var extras = AutoStrafeEnabled && VisualLandingEstimateEnabled
+            ? " · auto-strafe + hình ảnh"
+            : AutoStrafeEnabled
+                ? " · auto-strafe"
+                : VisualLandingEstimateEnabled
+                    ? " · thích ứng hình ảnh"
+                    : string.Empty;
+        return $"Đang giữ {SelectedActivationKey.Name} · nhịp {SelectedCadence.Interval.TotalMilliseconds:0} ms{extras}";
+    }
 
     private bool CanStart => !IsRunning;
 
@@ -144,12 +218,23 @@ public partial class BunnyHopViewModel : ObservableObject
             PollInterval = TimeSpan.FromMilliseconds(2),
             RequireCs2Foreground = true,
             ProgressInterval = TimeSpan.FromMilliseconds(250),
+            AutoStrafeEnabled = AutoStrafeEnabled,
+            StrafeDeadZone = 1,
+            StrafeReleaseDelay = TimeSpan.FromMilliseconds(30),
+            UseVisualLandingEstimate = VisualLandingEstimateEnabled,
         };
 
         _cancellation = new CancellationTokenSource();
         JumpCount = 0;
         IsActivationKeyDown = false;
         IsCs2Foreground = false;
+        IsForwardKeyDown = false;
+        MovementKeys = MovementKeys.None;
+        VisualLandingState = VisualLandingState.Unknown;
+        VisualConfidence = 0;
+        IsVisualLandingSupported = true;
+        IsVisualLandingSignalValid = false;
+        AdaptiveJumpCount = 0;
         Phase = BunnyHopPhase.Ready;
         IsRunning = true;
         SetStatus(true, $"Đã bật. Giữ {SelectedActivationKey.Name} để tool mô phỏng các nhịp Space.");
@@ -163,7 +248,10 @@ public partial class BunnyHopViewModel : ObservableObject
             if (outcome == BunnyHopOutcome.Failed)
             {
                 Phase = BunnyHopPhase.Failed;
-                SetStatus(false, "Không thể theo dõi phím hoặc mô phỏng Space. Hãy thử chạy lại tool.");
+                var message = LastOperationSucceeded
+                    ? "Không thể khởi tạo input hoặc mô phỏng Space/A/D. Hãy thử chạy lại tool."
+                    : StatusMessage;
+                SetStatus(false, message);
             }
             else
             {
@@ -203,6 +291,13 @@ public partial class BunnyHopViewModel : ObservableObject
         JumpCount = update.JumpCount;
         IsActivationKeyDown = update.IsActivationKeyDown;
         IsCs2Foreground = update.IsCs2Foreground;
+        IsForwardKeyDown = update.IsForwardKeyDown;
+        MovementKeys = update.MovementKeys;
+        VisualLandingState = update.VisualLandingState;
+        VisualConfidence = update.VisualConfidence;
+        IsVisualLandingSupported = update.IsVisualLandingSupported;
+        IsVisualLandingSignalValid = update.IsVisualLandingSignalValid;
+        AdaptiveJumpCount = update.AdaptiveJumpCount;
 
         if (!string.IsNullOrWhiteSpace(update.Message))
         {

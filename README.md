@@ -2,7 +2,7 @@
 
 Bộ công cụ desktop cho **Counter-Strike 2** trên Windows 10/11 — tối ưu hiệu năng, luyện movement và tự động vào server community đang đầy, giao diện WPF dark theme hiện đại.
 
-![.NET 10](https://img.shields.io/badge/.NET-10.0-blueviolet) ![WPF](https://img.shields.io/badge/UI-WPF-blue) ![Tests](https://img.shields.io/badge/tests-133%20passed-brightgreen)
+![.NET 10](https://img.shields.io/badge/.NET-10.0-blueviolet) ![WPF](https://img.shields.io/badge/UI-WPF-blue) ![Tests](https://img.shields.io/badge/tests-188%20passed-brightgreen)
 
 ## Tính năng
 
@@ -15,9 +15,11 @@ Bộ công cụ desktop cho **Counter-Strike 2** trên Windows 10/11 — tối �
 ### 🐇 Tab Bunny Hop
 - Giữ **Mouse 4** (mặc định) hoặc Mouse 5 để tool tự phát các nhịp Space DOWN/UP; thả phím là dừng ngay.
 - Ba profile **6 / 8 / 12 ms**; preset `Tối ưu · 8 ms` ưu tiên nhịp dày và ổn định mà không đọc trạng thái nhân vật.
-- Chỉ chạy khi cửa sổ Counter-Strike 2 đang foreground theo mặc định; Alt+Tab sẽ tạm ngừng và mọi đường dừng đều cưỡng bức nhả Space.
-- Có trạng thái live, bộ đếm nhịp và tự phát hiện khi Windows từ chối input do chênh lệch quyền chạy.
-- Đây là input assist, không tự điều khiển strafe và không thể bảo đảm mọi cú tiếp đất trên mọi tickrate/FPS. Chỉ dùng offline, luyện tập hoặc trên community server cho phép.
+- Tuỳ chọn **Auto-strafe theo chuột** dùng Raw Input: chuột trái ghép A, chuột phải ghép D. Tool chờ người chơi tự thả W đúng kỹ thuật air-strafe; không tự xoay camera hoặc gửi W-UP.
+- Tuỳ chọn **Ước lượng tiếp đất bằng hình ảnh (thử nghiệm)** chụp cửa sổ CS2 xuống luma 160×90 trong RAM, tìm tín hiệu chuyển động tiếp đất để hỗ trợ căn chuỗi bhop trên bề mặt thay đổi và chỉ được kéo sớm một nhịp tối đa 4 ms. Nó không biết collision/map/độ cao; frame tối, smoke, scene cut, capture lỗi hoặc tín hiệu yếu luôn fallback về nhịp cố định, không bỏ hay trì hoãn nhịp nền.
+- Chỉ chạy khi cửa sổ Counter-Strike 2 đang foreground; Alt+Tab hoặc nhả activation sẽ tạm ngừng và mọi đường dừng đều cưỡng bức nhả Space/A/D.
+- Có trạng thái strafe/hình ảnh live, bộ đếm nhịp, bộ đếm lần căn nhịp và tự phát hiện khi Windows từ chối input do chênh lệch quyền chạy.
+- Đây là input assist thử nghiệm và không thể bảo đảm mọi cú tiếp đất trên mọi tickrate/FPS. Chỉ dùng offline, luyện tập hoặc trên community server cho phép.
 
 ### 🌐 Tab Vào server
 Tự động gửi lại `connect <ip>` tới server community đang đầy cho tới khi có suất, rồi **kêu bíp** báo bạn. Chạy ngầm nên bạn cứ làm việc khác.
@@ -47,7 +49,7 @@ Tuỳ chọn của bản thân app, ghi ngay xuống `%APPDATA%\CS2Utility\setti
 ### 🛡 An toàn
 - Các tính năng cấu hình chỉ đọc/ghi file Valve chính thức hỗ trợ (`autoexec.cfg`, `cs2_video.txt`).
 - Tab Vào server chỉ dùng cơ chế chính chủ của Valve: console VConsole2, `-netconport` và `steam://connect`. **Không** đọc/ghi tiến trình game, không mở handle tới `cs2.exe`.
-- **Không** inject và **không** đọc/ghi bộ nhớ game. Riêng Bunny Hop mô phỏng scan code Space bằng `SendInput` của Windows, chỉ sau khi người dùng chủ động bấm Bắt đầu và giữ phím kích hoạt.
+- **Không** inject và **không** đọc/ghi bộ nhớ game. Bunny Hop nhận hướng chuột qua Raw Input, mô phỏng scan code Space/A/D bằng `SendInput`; chế độ hình ảnh chỉ xử lý buffer thu nhỏ trong RAM và không lưu frame.
 - Bộ chắn popup chỉ đụng vào cửa sổ thuộc `steam.exe` / `steamwebhelper.exe`, và *đẩy ra ngoài màn hình* chứ không đóng ngay — vì chính cửa sổ Game Info là thứ chuyển lệnh join sang game.
 - Tự động **backup** (`.bak` kèm timestamp) trước mọi lần ghi config.
 - Từ chối ghi cài đặt video khi CS2 đang chạy (tránh bị game ghi đè).
@@ -67,7 +69,7 @@ CS2Utility.slnx
 │   │       ├── AutoConnect/      # AutoConnectEngine + Session, VConsoleProtocol,
 │   │                             # VConsole/Netcon transport, ConsoleLogTail,
 │   │                             # ConsoleLineClassifier, SteamPopupGuard
-│   │       └── BunnyHop/         # Engine nhịp, foreground guard, Windows SendInput
+│   │       └── BunnyHop/         # Engine nhịp, Raw Input, SendInput, visual estimator
 │   └── CS2Utility.App/           # WPF app (.NET 10)
 │       ├── ViewModels/           # MVVM — CommunityToolkit.Mvvm (source generators)
 │       ├── Views/                # MainWindow + 5 trang (DataTemplate map VM → View)
@@ -78,9 +80,9 @@ CS2Utility.slnx
 │       └── Services/             # ClipboardService, JsonAppSettingsStore, AppPaths,
 │                                 # TrayIcon (NotifyIcon ở khay hệ thống)
 ├── tests/
-│   ├── CS2Utility.Core.Tests/    # xUnit — 133 tests: config, AutoConnect, BunnyHop
+│   ├── CS2Utility.Core.Tests/    # xUnit — 172 tests: config, AutoConnect, BunnyHop
 │   │                             # và VConsole server giả trên loopback
-│   └── CS2Utility.App.Tests/     # xUnit — 8 tests: cấu hình app + sơ đồ DI
+│   └── CS2Utility.App.Tests/     # xUnit — 16 tests: cấu hình app + sơ đồ DI
 └── tools/
     └── IconGen/                  # Sinh .ico nhiều độ phân giải từ Logo.xaml
 ```

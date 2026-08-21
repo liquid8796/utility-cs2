@@ -1,3 +1,5 @@
+using CS2Utility.Core.Abstractions;
+using CS2Utility.Core.Services.BunnyHop;
 using CS2Utility.Services;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit;
@@ -42,5 +44,30 @@ public sealed class ServiceRegistrationTests
 
         Assert.Same(first, second);
         Assert.IsAssignableFrom<IDisposable>(first);
+    }
+
+    [Fact]
+    public void BunnyHopKeyboardSenders_ShareOneOwnedInstance()
+    {
+        using var provider = BuildProvider();
+
+        var jump = provider.GetRequiredService<IJumpInputSender>();
+        var movement = provider.GetRequiredService<IMovementInputSender>();
+
+        Assert.Same(jump, movement);
+        Assert.IsType<WindowsJumpInputSender>(jump);
+    }
+
+    [Fact]
+    public void RawMouseSource_IsSingletonAndDisposable()
+    {
+        using var provider = BuildProvider();
+
+        var first = provider.GetRequiredService<IMouseDeltaSource>();
+        var second = provider.GetRequiredService<IMouseDeltaSource>();
+
+        Assert.Same(first, second);
+        Assert.IsAssignableFrom<IDisposable>(first);
+        Assert.False(first.IsHealthy);
     }
 }

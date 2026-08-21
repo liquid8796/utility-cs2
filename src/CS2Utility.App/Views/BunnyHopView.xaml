@@ -13,7 +13,7 @@
             <StackPanel>
                 <TextBlock Style="{StaticResource H1}" Text="Bunny Hop" />
                 <TextBlock Style="{StaticResource Body}" Margin="0,6,0,0"
-                           Text="Giữ phím kích hoạt để tool mô phỏng các nhịp Space liên tục bằng Windows SendInput. Nhịp 8 ms mặc định cho phản hồi nhanh và đều; tốc độ thực tế vẫn phụ thuộc tick server, FPS và kỹ thuật di chuyển của bạn." />
+                           Text="Nhịp Space đều, auto-strafe đồng bộ A/D theo hướng chuột và tùy chọn ước lượng tiếp đất bằng hình ảnh. Cơ chế movement bám theo kỹ thuật trong video; kết quả thực tế vẫn phụ thuộc FPS, server và đường chạy." />
             </StackPanel>
 
             <!-- ===== ĐIỀU KHIỂN PHIÊN ===== -->
@@ -54,6 +54,9 @@
                                        FontSize="22"
                                        FontWeight="SemiBold"
                                        Foreground="{StaticResource Brush.Accent}"
+                                       HorizontalAlignment="Right" />
+                            <TextBlock Style="{StaticResource Caption}"
+                                       Text="{Binding AdaptiveJumpCount, StringFormat=CĂN NHỊP +{0:N0}}"
                                        HorizontalAlignment="Right" />
                         </StackPanel>
 
@@ -132,8 +135,70 @@
                                        FontWeight="SemiBold"
                                        Text="✓ Bảo vệ foreground luôn bật" />
                             <TextBlock Style="{StaticResource Caption}" Margin="2,8,0,0"
-                                       Text="Tool tự ngừng mô phỏng Space ngay khi bạn Alt+Tab sang ứng dụng khác." />
+                                       Text="Tool tự nhả Space, A và D ngay khi bạn Alt+Tab sang ứng dụng khác." />
                         </StackPanel>
+                    </Grid>
+                </StackPanel>
+            </Border>
+
+            <!-- ===== MOVEMENT NÂNG CAO ===== -->
+            <Border Style="{StaticResource Card}" Margin="0,14,0,0">
+                <StackPanel>
+                    <TextBlock Style="{StaticResource H2}" Text="Movement nâng cao" />
+                    <TextBlock Style="{StaticResource Body}" Margin="0,4,0,14"
+                               Text="Hai chế độ độc lập, mặc định tắt. Trạng thái bên dưới được cập nhật trực tiếp trong lúc chạy." />
+
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="14" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+
+                        <Border Background="#FF111923"
+                                BorderBrush="#FF283647"
+                                BorderThickness="1"
+                                CornerRadius="10"
+                                Padding="16,14">
+                            <StackPanel>
+                                <CheckBox Style="{StaticResource ToggleSwitch}"
+                                          IsChecked="{Binding AutoStrafeEnabled}"
+                                          IsEnabled="{Binding IsIdle}"
+                                          Content="Auto-strafe theo chuột" />
+                                <TextBlock Style="{StaticResource Caption}"
+                                           Margin="52,8,0,0"
+                                           TextWrapping="Wrap"
+                                           Text="Khi đã rời đất, tự bạn thả W. Tool ghép chuột trái + A và chuột phải + D; không tự xoay camera và không gửi W-UP." />
+                                <TextBlock Margin="52,10,0,0"
+                                           Foreground="{StaticResource Brush.Accent}"
+                                           FontFamily="{StaticResource Font.Mono}"
+                                           FontSize="12"
+                                           Text="{Binding AutoStrafeStatus}" />
+                            </StackPanel>
+                        </Border>
+
+                        <Border Grid.Column="2"
+                                Background="#FF17160F"
+                                BorderBrush="#FF4F4623"
+                                BorderThickness="1"
+                                CornerRadius="10"
+                                Padding="16,14">
+                            <StackPanel>
+                                <CheckBox Style="{StaticResource ToggleSwitch}"
+                                          IsChecked="{Binding VisualLandingEstimateEnabled}"
+                                          IsEnabled="{Binding IsIdle}"
+                                          Content="Ước lượng tiếp đất bằng hình ảnh (thử nghiệm)" />
+                                <TextBlock Style="{StaticResource Caption}"
+                                           Margin="52,8,0,0"
+                                           TextWrapping="Wrap"
+                                           Text="Hỗ trợ căn chuỗi bhop trên bề mặt thay đổi bằng cách kéo sớm tối đa 4 ms. Không nhận biết map, độ cao hay va chạm chính xác; tín hiệu yếu luôn dùng lại nhịp cố định." />
+                                <TextBlock Margin="52,10,0,0"
+                                           Foreground="{StaticResource Brush.Warning}"
+                                           FontFamily="{StaticResource Font.Mono}"
+                                           FontSize="12"
+                                           Text="{Binding VisualLandingStatus}" />
+                            </StackPanel>
+                        </Border>
                     </Grid>
                 </StackPanel>
             </Border>
@@ -150,7 +215,7 @@
                     <StackPanel>
                         <TextBlock Style="{StaticResource H2}" Text="Cách dùng" />
                         <TextBlock Style="{StaticResource Body}" Margin="0,7,0,0"
-                                   Text="1. Vào map và bảo đảm hành động Jump đang bind với Space.&#x0a;2. Bấm Bắt đầu trong tool.&#x0a;3. Giữ phím kích hoạt trong lúc di chuyển; thả phím là tool ngừng mô phỏng Space." />
+                                   Text="1. Bảo đảm Jump bind với Space rồi chọn các chế độ cần dùng.&#x0a;2. Bấm Bắt đầu và giữ phím kích hoạt trong lúc di chuyển.&#x0a;3. Với auto-strafe: lấy đà bằng W, thả W sau khi rời đất rồi đưa chuột trái/phải theo vòng cung mong muốn." />
                     </StackPanel>
                 </Border>
 
@@ -190,7 +255,7 @@
                                Margin="0,1,10,0" />
                     <TextBlock Style="{StaticResource Caption}">
                         <Run Text="Minh bạch kỹ thuật: " Foreground="{StaticResource Brush.Text}" FontWeight="SemiBold" />
-                        <Run Text="không inject DLL, không đọc/ghi bộ nhớ và không sửa file game; tool có mô phỏng nhấn/nhả Space bằng API SendInput của Windows." />
+                        <Run Text="không inject DLL, không đọc/ghi bộ nhớ và không sửa file game; tool dùng Raw Input, mô phỏng Space/A/D bằng SendInput và chỉ giữ vài khung luma thu nhỏ trong RAM khi bật thích ứng hình ảnh." />
                     </TextBlock>
                 </StackPanel>
             </Border>

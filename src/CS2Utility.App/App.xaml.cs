@@ -69,7 +69,11 @@ public partial class App : Application
         services.AddSingleton<ISystemTweakService, SystemTweakService>();
         services.AddSingleton<IAutoConnectEngine, AutoConnectEngine>();
         services.AddSingleton<IBunnyHopInputState, WindowsBunnyHopInputState>();
-        services.AddSingleton<IJumpInputSender, WindowsJumpInputSender>();
+        services.AddSingleton<WindowsJumpInputSender>();
+        services.AddSingleton<IJumpInputSender>(provider => provider.GetRequiredService<WindowsJumpInputSender>());
+        services.AddSingleton<IMovementInputSender>(provider => provider.GetRequiredService<WindowsJumpInputSender>());
+        services.AddSingleton<IMouseDeltaSource, WindowsRawMouseDeltaSource>();
+        services.AddSingleton<IVisualLandingEstimator, WindowsVisualLandingEstimator>();
         services.AddSingleton<IBunnyHopEngine, BunnyHopEngine>();
 
         // App services

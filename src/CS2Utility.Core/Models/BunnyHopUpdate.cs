@@ -27,5 +27,19 @@ public sealed record BunnyHopUpdate
 
     public bool IsCs2Foreground { get; init; }
 
+    public bool IsForwardKeyDown { get; init; }
+
+    public MovementKeys MovementKeys { get; init; }
+
+    public VisualLandingState VisualLandingState { get; init; }
+
+    public double VisualConfidence { get; init; }
+
+    public bool IsVisualLandingSupported { get; init; }
+
+    public bool IsVisualLandingSignalValid { get; init; }
+
+    public long AdaptiveJumpCount { get; init; }
+
     public string? Message { get; init; }
 }

@@ -126,6 +126,8 @@ public sealed class BunnyHopEngineTests
         public bool IsActivationKeyDown(BunnyHopActivationKey key) => ActivationKeyDown;
 
         public bool IsCs2Foreground() => Cs2Foreground;
+
+        public bool IsForwardKeyDown() => false;
     }
 
     private sealed class RecordingJumpSender : IJumpInputSender

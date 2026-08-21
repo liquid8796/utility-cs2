@@ -10,13 +10,18 @@ namespace CS2Utility.Core.Services.BunnyHop;
 public sealed class WindowsBunnyHopInputState : IBunnyHopInputState
 {
     private const int KeyDownMask = 0x8000;
+    private const int ForwardVirtualKey = 0x57;
     private const int WindowTitleCapacity = 256;
 
     private IntPtr _cachedWindow;
+    private uint _cachedProcessId;
     private bool _cachedIsCs2;
 
     public bool IsActivationKeyDown(BunnyHopActivationKey key) =>
         (GetAsyncKeyState((int)key) & KeyDownMask) != 0;
+
+    public bool IsForwardKeyDown() =>
+        (GetAsyncKeyState(ForwardVirtualKey) & KeyDownMask) != 0;
 
     public bool IsCs2Foreground()
     {
@@ -24,19 +29,22 @@ public sealed class WindowsBunnyHopInputState : IBunnyHopInputState
         if (window == IntPtr.Zero)
         {
             _cachedWindow = IntPtr.Zero;
+            _cachedProcessId = 0;
             _cachedIsCs2 = false;
             return false;
         }
 
-        // Foreground chỉ đổi khi người dùng chuyển cửa sổ. Cache theo HWND để vòng poll
-        // 2 ms không phải quét danh sách process hàng trăm lần mỗi giây.
-        if (window == _cachedWindow)
+        _ = GetWindowThreadProcessId(window, out var foregroundProcessId);
+
+        // PID được đọc lại để không tin nhầm nếu Windows tái sử dụng cùng giá trị HWND.
+        // Chỉ phần quét process/title đắt hơn mới được cache.
+        if (window == _cachedWindow && foregroundProcessId == _cachedProcessId)
         {
             return _cachedIsCs2;
         }
 
         _cachedWindow = window;
-        _ = GetWindowThreadProcessId(window, out var foregroundProcessId);
+        _cachedProcessId = foregroundProcessId;
         if (!IsCs2Process(foregroundProcessId))
         {
             return _cachedIsCs2 = false;

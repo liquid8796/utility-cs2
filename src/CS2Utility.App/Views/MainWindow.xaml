@@ -91,7 +91,7 @@
                     </Border>
                     <TextBlock Margin="4,10,4,0"
                                Style="{StaticResource Caption}"
-                               Text="Không inject hoặc đọc/ghi bộ nhớ game." />
+                               Text="Không inject/ghi memory; chỉ đọc telemetry game khi bạn chủ động bật option read-memory." />
                 </StackPanel>
 
                 <!-- Navigation -->

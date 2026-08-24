@@ -5,22 +5,30 @@ using CS2Utility.Core.Models;
 namespace CS2Utility.Core.Services.BunnyHop;
 
 /// <summary>
-/// Nhịp Space cố định luôn là nền. Auto-strafe ghép A/D theo raw mouse sau khi
-/// người chơi tự thả W; ước lượng hình ảnh chỉ được kéo sớm một nhịp trong giới hạn.
+/// Nhịp Space cố định luôn là nền. Strafe có thể theo raw mouse vật lý hoặc tự
+/// phát cặp A/D + mouse ngang đối xứng. Memory read-only có thể kéo sớm một nhịp
+/// khi tiếp đất và, chỉ ở control mode opt-in, đóng vòng cả A/D + mouse bằng
+/// telemetry chuyển động đã lọc. Planner cũ luôn là fallback bất biến.
 /// </summary>
 public sealed class BunnyHopEngine : IBunnyHopEngine
 {
     private static readonly TimeSpan RawInputReadyTimeout = TimeSpan.FromSeconds(3);
-    private static readonly TimeSpan VisualSampleInterval = TimeSpan.FromMilliseconds(33);
+    // On-ground có thể chỉ tồn tại trong một phần rất ngắn giữa hai lần nhảy. Nguồn
+    // memory nhẹ hơn GDI cũ nên lấy mẫu gần poll loop, vẫn chỉ cho phép một task cùng lúc.
+    private static readonly TimeSpan LandingSampleInterval = TimeSpan.FromMilliseconds(4);
     private static readonly TimeSpan MinimumAdaptiveJumpSpacing = TimeSpan.FromMilliseconds(4);
     private static readonly TimeSpan MinimumLiveProgressInterval = TimeSpan.FromMilliseconds(20);
+    private static readonly TimeSpan MinimumPhysicalHandoffQuietPeriod = TimeSpan.FromMilliseconds(40);
+    private static readonly TimeSpan MaximumPhysicalHandoffWait = TimeSpan.FromMilliseconds(250);
 
     private readonly IBunnyHopInputState _inputState;
     private readonly IJumpInputSender _jumpSender;
     private readonly IMovementInputSender _movementSender;
+    private readonly IStraightComboInputSender _straightComboSender;
     private readonly IMouseDeltaSource _mouseDeltaSource;
     private readonly IVisualLandingEstimator _visualLandingEstimator;
     private int _sessionActive;
+    private long _landingAnalysisGeneration;
 
     public BunnyHopEngine(
         IBunnyHopInputState inputState,
@@ -32,6 +40,8 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
         _inputState = inputState;
         _jumpSender = jumpSender;
         _movementSender = movementSender;
+        _straightComboSender = movementSender as IStraightComboInputSender ??
+                               new UnsupportedStraightComboInputSender(movementSender);
         _mouseDeltaSource = mouseDeltaSource;
         _visualLandingEstimator = visualLandingEstimator;
     }
@@ -92,6 +102,13 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
         ArgumentNullException.ThrowIfNull(progress);
         options.Validate();
 
+        var usesRawMouse = options.StrafeMode == BunnyHopStrafeMode.FollowPhysicalMouse ||
+                           options.StraightComboMouseSteeringEnabled;
+        var usesGameMemory = options.UseVisualLandingEstimate ||
+                             (options.StrafeMode == BunnyHopStrafeMode.AutomaticStraightLine &&
+                              options.StraightComboControlMode == StraightComboControlMode.MemoryFeedback);
+
+        using IInputTickScheduler tickScheduler = new WindowsHighResolutionTickScheduler();
         var clock = Stopwatch.StartNew();
         var nextJumpAt = TimeSpan.Zero;
         var lastJumpAt = TimeSpan.MinValue;
@@ -100,15 +117,48 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
         var nextVisualSampleAt = TimeSpan.Zero;
         var nextVisualAdjustmentAt = TimeSpan.Zero;
         var lastStrafeMotionAt = TimeSpan.Zero;
+        var nextStraightMouseAt = TimeSpan.Zero;
         var jumpCount = 0L;
         var adaptiveJumpCount = 0L;
+        var straightComboCycleCount = 0L;
         var outcome = BunnyHopOutcome.Stopped;
         BunnyHopPhase? lastPhase = null;
         var wasActive = false;
         var wasForwardBlocked = false;
+        var requiresStraightComboRearm = false;
         var movementKeys = MovementKeys.None;
-        var visualGeneration = 0;
-        Task<(int Generation, VisualLandingObservation Observation)>? visualAnalysisTask = null;
+        var straightComboPhase = StraightComboPhase.Inactive;
+        var straightComboPlanner = new MomentumStrafePlanner(
+            options.StraightComboSensitivity,
+            options.StraightComboDirectionHold,
+            options.StraightComboMouseStepInterval,
+            options.StraightComboMaximumMouseStep,
+            maximumYawDegreesPerSecond: options.StraightComboMaximumYawDegreesPerSecond);
+        var memoryTelemetryFilter = new GameMovementTelemetryFilter(
+            options.MaximumVisualAge,
+            maximumSampleGap: TimeSpan.FromTicks(Math.Max(
+                TimeSpan.FromMilliseconds(80).Ticks,
+                checked(options.MaximumVisualAge.Ticks * 4))),
+            actuationLead: options.StraightComboMouseStepInterval);
+        var adaptiveMemoryController = new AdaptiveMemoryStrafeController(
+            options.StraightComboSensitivity,
+            options.StraightComboMouseStepInterval,
+            options.StraightComboMaximumMouseStep,
+            options.StraightComboMaximumYawDegreesPerSecond,
+            options.MaximumVisualAge);
+        var physicalSteeringIntent = new PhysicalSteeringIntentFilter();
+        var filteredMemoryTelemetry = default(FilteredGameMovementTelemetry);
+        var adaptiveMemoryDecision = default(AdaptiveMemoryStrafeDecision);
+        var syntheticMouseOffsetX = 0;
+        var isMemoryFeedbackActive = false;
+        var lastProcessedMemoryObservationTimestamp = 0L;
+        var lastPhysicalMouseTimestamp = 0L;
+        var pendingPhysicalHandoffAfterTimestamp = 0L;
+        var pendingPhysicalHandoffAfterCommandTick = -1;
+        var lastLandingSyncTimestamp = 0L;
+        var visualGeneration = Interlocked.Increment(ref _landingAnalysisGeneration);
+        Task<(long Generation, VisualLandingObservation Observation)>? visualAnalysisTask = null;
+        CancellationTokenSource? visualAnalysisCancellation = null;
         var visualObservation = VisualLandingObservation.Unknown(
             Stopwatch.GetTimestamp(),
             isSupported: true,
@@ -119,12 +169,18 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
         var lastReportedVisualState = VisualLandingState.Unknown;
         var lastReportedVisualSupported = true;
         var lastReportedVisualValid = false;
+        var lastReportedStraightComboPhase = StraightComboPhase.Inactive;
+        var lastReportedStraightComboCycleCount = 0L;
+        var lastReportedRequiresStraightComboRearm = false;
+        var lastReportedMemoryFeedbackActive = false;
+        var lastReportedMemoryTelemetryValid = false;
+        var lastReportedMemoryFeedbackState = MemoryFeedbackState.Disabled;
 
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            if (options.AutoStrafeEnabled)
+            if (usesRawMouse)
             {
                 try
                 {
@@ -148,8 +204,15 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
                         isCs2Foreground: false,
                         isForwardKeyDown: false,
                         MovementKeys.None,
+                        options.StrafeMode,
+                        StraightComboPhase.Inactive,
+                        syntheticMouseOffsetX: 0,
+                        straightComboCycleCount,
+                        requiresStraightComboRearm,
                         visualObservation,
-                        "Không khởi tạo được Raw Input cho auto-strafe. Hãy tắt tùy chọn hoặc khởi động lại tool.");
+                        "Không khởi tạo được Raw Input cho điều khiển theo chuột. Hãy tắt tùy chọn hoặc khởi động lại tool.",
+                        options.StraightComboControlMode,
+                        isMemoryFeedbackActive);
                     return outcome;
                 }
             }
@@ -158,7 +221,7 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
             {
                 cancellationToken.ThrowIfCancellationRequested();
 
-                if (options.AutoStrafeEnabled && !_mouseDeltaSource.IsHealthy)
+                if (usesRawMouse && !_mouseDeltaSource.IsHealthy)
                 {
                     outcome = BunnyHopOutcome.Failed;
                     Report(
@@ -170,16 +233,41 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
                         isCs2Foreground: false,
                         isForwardKeyDown: false,
                         MovementKeys.None,
+                        options.StrafeMode,
+                        StraightComboPhase.Inactive,
+                        syntheticMouseOffsetX: 0,
+                        straightComboCycleCount,
+                        requiresStraightComboRearm,
                         visualObservation,
-                        "Raw Input đã dừng ngoài dự kiến; auto-strafe được dừng để tránh trạng thái sai.");
+                        "Raw Input đã dừng ngoài dự kiến; auto-strafe được dừng để tránh trạng thái sai.",
+                        options.StraightComboControlMode,
+                        isMemoryFeedbackActive);
                     break;
                 }
 
                 var isCs2Foreground = _inputState.IsCs2Foreground();
                 var isActivationKeyDown = _inputState.IsActivationKeyDown(options.ActivationKey);
-                var isForwardKeyDown = options.AutoStrafeEnabled && _inputState.IsForwardKeyDown();
+                var usesStrafe = options.StrafeMode != BunnyHopStrafeMode.Off;
+                var isForwardKeyDown = usesStrafe && _inputState.IsForwardKeyDown();
                 var now = clock.Elapsed;
-                var isActive = (!options.RequireCs2Foreground || isCs2Foreground) && isActivationKeyDown;
+
+                if (options.StrafeMode == BunnyHopStrafeMode.AutomaticStraightLine &&
+                    !isCs2Foreground &&
+                    isActivationKeyDown)
+                {
+                    // Mouse4/5 được giữ từ desktop không được xem là thao tác arm
+                    // hợp lệ. Người dùng phải nhả rồi nhấn lại sau khi CS2 foreground.
+                    requiresStraightComboRearm = true;
+                }
+
+                if (requiresStraightComboRearm && isCs2Foreground && !isActivationKeyDown)
+                {
+                    requiresStraightComboRearm = false;
+                }
+
+                var isActive = (!options.RequireCs2Foreground || isCs2Foreground) &&
+                               isActivationKeyDown &&
+                               !requiresStraightComboRearm;
 
                 BunnyHopPhase phase;
                 if (options.RequireCs2Foreground && !isCs2Foreground)
@@ -187,6 +275,10 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
                     phase = wasActive || lastPhase is BunnyHopPhase.Active or BunnyHopPhase.Paused
                         ? BunnyHopPhase.Paused
                         : BunnyHopPhase.WaitingForGame;
+                }
+                else if (requiresStraightComboRearm)
+                {
+                    phase = BunnyHopPhase.Paused;
                 }
                 else if (!isActivationKeyDown)
                 {
@@ -197,20 +289,55 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
                     phase = BunnyHopPhase.Active;
                 }
 
+                // Auto-mouse có rủi ro tác động vào desktop sau Alt+Tab, nên kiểm
+                // tra foreground lần hai ngay trước nhánh có thể phát mouse MOVE.
+                if (isActive &&
+                    options.StrafeMode == BunnyHopStrafeMode.AutomaticStraightLine &&
+                    !_inputState.IsCs2Foreground())
+                {
+                    isCs2Foreground = false;
+                    isActive = false;
+                    requiresStraightComboRearm = true;
+                    phase = BunnyHopPhase.Paused;
+                }
+
                 if (!isActive)
                 {
+                    if (options.StrafeMode == BunnyHopStrafeMode.AutomaticStraightLine &&
+                        wasActive &&
+                        !isCs2Foreground)
+                    {
+                        requiresStraightComboRearm = true;
+                    }
+
                     if (wasActive && !TrySetMovement(MovementKeys.None, ref movementKeys))
                     {
                         outcome = BunnyHopOutcome.Failed;
-                        ReportFailure(progress, jumpCount, adaptiveJumpCount, isActivationKeyDown, isCs2Foreground, isForwardKeyDown, visualObservation);
+                        ReportFailure(
+                            progress,
+                            jumpCount,
+                            adaptiveJumpCount,
+                            isActivationKeyDown,
+                            isCs2Foreground,
+                            isForwardKeyDown,
+                            options.StrafeMode,
+                            straightComboPhase,
+                            syntheticMouseOffsetX,
+                            straightComboCycleCount,
+                            requiresStraightComboRearm,
+                            options.StraightComboControlMode,
+                            isMemoryFeedbackActive,
+                            visualObservation);
                         break;
                     }
 
                     _mouseDeltaSource.Clear();
+                    physicalSteeringIntent.Reset();
                     if (wasActive)
                     {
-                        visualGeneration++;
-                        _visualLandingEstimator.Reset();
+                        visualAnalysisCancellation?.Cancel();
+                        visualGeneration = Interlocked.Increment(ref _landingAnalysisGeneration);
+                        _visualLandingEstimator.Reset(visualGeneration);
                     }
 
                     movementKeys = MovementKeys.None;
@@ -222,7 +349,20 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
                     nextJumpAt = now;
                     nextVisualSampleAt = now;
                     lastStrafeMotionAt = now;
+                    nextStraightMouseAt = now;
                     wasForwardBlocked = false;
+                    straightComboPlanner.RebaseAtCurrentView();
+                    memoryTelemetryFilter.ResetForSession();
+                    adaptiveMemoryController.Reset();
+                    filteredMemoryTelemetry = default;
+                    adaptiveMemoryDecision = default;
+                    syntheticMouseOffsetX = 0;
+                    isMemoryFeedbackActive = false;
+                    lastProcessedMemoryObservationTimestamp = 0;
+                    lastPhysicalMouseTimestamp = 0;
+                    pendingPhysicalHandoffAfterTimestamp = 0;
+                    pendingPhysicalHandoffAfterCommandTick = -1;
+                    straightComboPhase = StraightComboPhase.Inactive;
                 }
                 else
                 {
@@ -230,37 +370,60 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
                     {
                         // Không dùng delta/cảnh từ desktop hoặc menu trước lúc activation có hiệu lực.
                         _mouseDeltaSource.Clear();
-                        visualGeneration++;
-                        _visualLandingEstimator.Reset();
+                        visualGeneration = Interlocked.Increment(ref _landingAnalysisGeneration);
+                        _visualLandingEstimator.Reset(visualGeneration);
                         nextJumpAt = now;
                         nextVisualSampleAt = now;
                         lastStrafeMotionAt = now;
+                        nextStraightMouseAt = now;
+                        straightComboPlanner.RebaseAtCurrentView();
+                        memoryTelemetryFilter.ResetForSession();
+                        adaptiveMemoryController.Reset();
+                        filteredMemoryTelemetry = default;
+                        adaptiveMemoryDecision = default;
+                        syntheticMouseOffsetX = 0;
+                        isMemoryFeedbackActive = false;
+                        lastProcessedMemoryObservationTimestamp = 0;
+                        lastPhysicalMouseTimestamp = 0;
+                        pendingPhysicalHandoffAfterTimestamp = 0;
+                        pendingPhysicalHandoffAfterCommandTick = -1;
+                        straightComboPhase = options.StrafeMode == BunnyHopStrafeMode.AutomaticStraightLine
+                            ? StraightComboPhase.Arming
+                            : StraightComboPhase.Inactive;
                     }
 
-                    if (options.AutoStrafeEnabled &&
-                        !UpdateAutoStrafe(
-                            options,
-                            now,
-                            isForwardKeyDown,
-                            !wasActive,
-                            ref wasForwardBlocked,
-                            ref lastStrafeMotionAt,
-                            ref movementKeys))
-                    {
-                        outcome = BunnyHopOutcome.Failed;
-                        ReportFailure(progress, jumpCount, adaptiveJumpCount, isActivationKeyDown, isCs2Foreground, isForwardKeyDown, visualObservation);
-                        break;
-                    }
-
-                    if (options.UseVisualLandingEstimate && visualAnalysisTask is { IsCompleted: true })
+                    // Hoàn tất snapshot trước khi phát mouse step để chế độ memory
+                    // không điều khiển bằng telemetry cũ hơn một vòng poll.
+                    if (usesGameMemory && visualAnalysisTask is { IsCompleted: true })
                     {
                         var completed = await CompleteVisualAnalysisAsync(visualAnalysisTask).ConfigureAwait(false);
                         visualAnalysisTask = null;
+                        visualAnalysisCancellation?.Dispose();
+                        visualAnalysisCancellation = null;
 
                         if (completed.Generation == visualGeneration)
                         {
                             visualObservation = completed.Observation;
-                            if (CanUseVisualObservation(options, visualObservation, now, nextJumpAt, nextVisualAdjustmentAt))
+
+                            if (options.StraightComboControlMode == StraightComboControlMode.MemoryFeedback &&
+                                options.StrafeMode == BunnyHopStrafeMode.AutomaticStraightLine &&
+                                CanRephaseMemoryCombo(
+                                    visualObservation,
+                                    isMemoryFeedbackActive,
+                                    options.MaximumVisualAge) &&
+                                visualObservation.Timestamp != lastLandingSyncTimestamp &&
+                                !isForwardKeyDown &&
+                                !IsPhysicalSteeringPhase(straightComboPhase))
+                            {
+                                // Landing là biên đồng bộ cho filter/tick, nhưng không
+                                // cắt A/D, rebase camera hoặc chèn neutral gap. Duy trì
+                                // mouse qua cạnh tiếp đất giúp tránh mất chuỗi tốc độ.
+                                lastLandingSyncTimestamp = visualObservation.Timestamp;
+                                nextStraightMouseAt = Min(nextStraightMouseAt, now);
+                            }
+
+                            if (options.UseVisualLandingEstimate &&
+                                CanUseVisualObservation(options, visualObservation, now, nextJumpAt, nextVisualAdjustmentAt))
                             {
                                 var earliestAllowed = lastJumpAt == TimeSpan.MinValue
                                     ? now
@@ -278,18 +441,7 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
                         }
                     }
 
-                    if (options.UseVisualLandingEstimate &&
-                        visualAnalysisTask is null &&
-                        now >= nextVisualSampleAt)
-                    {
-                        var scheduledGeneration = visualGeneration;
-                        visualAnalysisTask = Task.Run(
-                            () => (scheduledGeneration, _visualLandingEstimator.Analyze()),
-                            CancellationToken.None);
-                        nextVisualSampleAt = now + VisualSampleInterval;
-                    }
-
-                    if (options.UseVisualLandingEstimate && IsVisualObservationStale(visualObservation, options.MaximumVisualAge))
+                    if (usesGameMemory && IsVisualObservationStale(visualObservation, options.MaximumVisualAge))
                     {
                         visualObservation = VisualLandingObservation.Unknown(
                             Stopwatch.GetTimestamp(),
@@ -298,12 +450,113 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
                             "stale-observation");
                     }
 
+                    if (usesGameMemory &&
+                        visualAnalysisTask is null &&
+                        now >= nextVisualSampleAt)
+                    {
+                        var scheduledGeneration = visualGeneration;
+                        visualAnalysisCancellation = new CancellationTokenSource();
+                        var analysisCancellation = visualAnalysisCancellation.Token;
+                        visualAnalysisTask = Task.Run(
+                            () => AnalyzeLanding(scheduledGeneration, analysisCancellation),
+                            analysisCancellation);
+                        nextVisualSampleAt = now + LandingSampleInterval;
+                    }
+
+                    if (options.StrafeMode == BunnyHopStrafeMode.FollowPhysicalMouse &&
+                        !UpdateAutoStrafe(
+                            options,
+                            now,
+                            isForwardKeyDown,
+                            !wasActive,
+                            ref wasForwardBlocked,
+                            ref lastStrafeMotionAt,
+                            ref movementKeys))
+                    {
+                        outcome = BunnyHopOutcome.Failed;
+                        ReportFailure(
+                            progress,
+                            jumpCount,
+                            adaptiveJumpCount,
+                            isActivationKeyDown,
+                            isCs2Foreground,
+                            isForwardKeyDown,
+                            options.StrafeMode,
+                            straightComboPhase,
+                            syntheticMouseOffsetX,
+                            straightComboCycleCount,
+                            requiresStraightComboRearm,
+                            options.StraightComboControlMode,
+                            isMemoryFeedbackActive,
+                            visualObservation);
+                        break;
+                    }
+
+                    if (options.StrafeMode == BunnyHopStrafeMode.AutomaticStraightLine &&
+                        !UpdateStraightCombo(
+                            options,
+                            now,
+                            isForwardKeyDown,
+                            !wasActive,
+                            ref wasForwardBlocked,
+                            ref lastStrafeMotionAt,
+                            ref nextStraightMouseAt,
+                            straightComboPlanner,
+                            memoryTelemetryFilter,
+                            adaptiveMemoryController,
+                            physicalSteeringIntent,
+                            visualObservation,
+                            ref filteredMemoryTelemetry,
+                            ref adaptiveMemoryDecision,
+                            ref straightComboPhase,
+                            ref straightComboCycleCount,
+                            ref syntheticMouseOffsetX,
+                            ref isMemoryFeedbackActive,
+                            ref lastProcessedMemoryObservationTimestamp,
+                            ref lastPhysicalMouseTimestamp,
+                            ref pendingPhysicalHandoffAfterTimestamp,
+                            ref pendingPhysicalHandoffAfterCommandTick,
+                            ref movementKeys))
+                    {
+                        outcome = BunnyHopOutcome.Failed;
+                        ReportFailure(
+                            progress,
+                            jumpCount,
+                            adaptiveJumpCount,
+                            isActivationKeyDown,
+                            isCs2Foreground,
+                            isForwardKeyDown,
+                            options.StrafeMode,
+                            straightComboPhase,
+                            syntheticMouseOffsetX,
+                            straightComboCycleCount,
+                            requiresStraightComboRearm,
+                            options.StraightComboControlMode,
+                            isMemoryFeedbackActive,
+                            visualObservation);
+                        break;
+                    }
+
                     if (now >= nextJumpAt)
                     {
                         if (!_jumpSender.TryPulseJump())
                         {
                             outcome = BunnyHopOutcome.Failed;
-                            ReportFailure(progress, jumpCount, adaptiveJumpCount, isActivationKeyDown, isCs2Foreground, isForwardKeyDown, visualObservation);
+                            ReportFailure(
+                                progress,
+                                jumpCount,
+                                adaptiveJumpCount,
+                                isActivationKeyDown,
+                                isCs2Foreground,
+                                isForwardKeyDown,
+                                options.StrafeMode,
+                                straightComboPhase,
+                                syntheticMouseOffsetX,
+                                straightComboCycleCount,
+                                requiresStraightComboRearm,
+                                options.StraightComboControlMode,
+                                isMemoryFeedbackActive,
+                                visualObservation);
                             break;
                         }
 
@@ -318,11 +571,27 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
                     }
                 }
 
+                var memoryTelemetryValid = visualObservation.IsSupported &&
+                                           visualObservation.IsValid &&
+                                           visualObservation.HasMovementTelemetry;
+                var memoryFeedbackState = ResolveMemoryFeedbackState(
+                    options,
+                    visualObservation,
+                    filteredMemoryTelemetry,
+                    adaptiveMemoryDecision,
+                    straightComboPhase,
+                    isMemoryFeedbackActive);
                 var movementStateChanged = movementKeys != lastReportedMovementKeys;
                 var urgentLiveStateChanged = isForwardKeyDown != lastReportedForwardKeyDown ||
                                              visualObservation.State != lastReportedVisualState ||
                                              visualObservation.IsSupported != lastReportedVisualSupported ||
-                                             visualObservation.IsValid != lastReportedVisualValid;
+                                             visualObservation.IsValid != lastReportedVisualValid ||
+                                             straightComboPhase != lastReportedStraightComboPhase ||
+                                             straightComboCycleCount != lastReportedStraightComboCycleCount ||
+                                             requiresStraightComboRearm != lastReportedRequiresStraightComboRearm ||
+                                             isMemoryFeedbackActive != lastReportedMemoryFeedbackActive ||
+                                             memoryTelemetryValid != lastReportedMemoryTelemetryValid ||
+                                             memoryFeedbackState != lastReportedMemoryFeedbackState;
                 var movementUpdateDue = movementStateChanged && now >= nextLiveProgressAt;
                 if (phase != lastPhase || urgentLiveStateChanged || movementUpdateDue || now >= nextProgressAt)
                 {
@@ -335,20 +604,37 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
                         isCs2Foreground,
                         isForwardKeyDown,
                         movementKeys,
+                        options.StrafeMode,
+                        straightComboPhase,
+                        syntheticMouseOffsetX,
+                        straightComboCycleCount,
+                        requiresStraightComboRearm,
                         visualObservation,
-                        MessageFor(phase, options, isForwardKeyDown));
+                        MessageFor(phase, options, isForwardKeyDown, requiresStraightComboRearm),
+                        options.StraightComboControlMode,
+                        isMemoryFeedbackActive,
+                        filteredMemoryTelemetry,
+                        adaptiveMemoryDecision);
                     lastPhase = phase;
                     lastReportedMovementKeys = movementKeys;
                     lastReportedForwardKeyDown = isForwardKeyDown;
                     lastReportedVisualState = visualObservation.State;
                     lastReportedVisualSupported = visualObservation.IsSupported;
                     lastReportedVisualValid = visualObservation.IsValid;
+                    lastReportedStraightComboPhase = straightComboPhase;
+                    lastReportedStraightComboCycleCount = straightComboCycleCount;
+                    lastReportedRequiresStraightComboRearm = requiresStraightComboRearm;
+                    lastReportedMemoryFeedbackActive = isMemoryFeedbackActive;
+                    lastReportedMemoryTelemetryValid = memoryTelemetryValid;
+                    lastReportedMemoryFeedbackState = memoryFeedbackState;
                     nextProgressAt = now + options.ProgressInterval;
                     nextLiveProgressAt = now + MinimumLiveProgressInterval;
                 }
 
                 wasActive = isActive;
-                await Task.Delay(options.PollInterval, cancellationToken).ConfigureAwait(false);
+                await tickScheduler
+                    .WaitForNextTickAsync(options.PollInterval, cancellationToken)
+                    .ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -361,6 +647,10 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
             _movementSender.ReleaseAll();
             _jumpSender.ReleaseJump();
 
+            visualAnalysisCancellation?.Cancel();
+            visualGeneration = Interlocked.Increment(ref _landingAnalysisGeneration);
+            _visualLandingEstimator.Reset(visualGeneration);
+
             if (visualAnalysisTask is not null)
             {
                 try
@@ -369,11 +659,12 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
                 }
                 catch (Exception ex) when (ex is not OutOfMemoryException)
                 {
-                    // Input đã được nhả ở trên; capture phụ có thể bị bỏ khi app đóng.
+                    // Input đã được nhả ở trên; lần đọc memory phụ có thể bị bỏ khi app đóng.
                 }
             }
 
-            _visualLandingEstimator.Reset();
+            _visualLandingEstimator.Reset(visualGeneration);
+            visualAnalysisCancellation?.Dispose();
         }
 
         if (outcome == BunnyHopOutcome.Stopped)
@@ -387,12 +678,19 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
                 isCs2Foreground: false,
                 isForwardKeyDown: false,
                 MovementKeys.None,
+                options.StrafeMode,
+                StraightComboPhase.Inactive,
+                syntheticMouseOffsetX: 0,
+                straightComboCycleCount,
+                requiresStraightComboRearm: false,
                 VisualLandingObservation.Unknown(
                     Stopwatch.GetTimestamp(),
                     isSupported: visualObservation.IsSupported,
                     isValid: false,
                     "stopped"),
-                "Đã dừng và nhả Space/A/D an toàn.");
+                "Đã dừng và nhả Space/A/D; chuột tự động đã ngừng.",
+                options.StraightComboControlMode,
+                isMemoryFeedbackActive: false);
         }
 
         return outcome;
@@ -448,6 +746,435 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
         return TrySetMovement(desired, ref movementKeys);
     }
 
+    private bool UpdateStraightCombo(
+        BunnyHopOptions options,
+        TimeSpan now,
+        bool isForwardKeyDown,
+        bool justActivated,
+        ref bool wasForwardBlocked,
+        ref TimeSpan lastPhysicalSteeringAt,
+        ref TimeSpan nextMouseAt,
+        MomentumStrafePlanner planner,
+        GameMovementTelemetryFilter memoryTelemetryFilter,
+        AdaptiveMemoryStrafeController adaptiveMemoryController,
+        PhysicalSteeringIntentFilter physicalSteeringIntent,
+        VisualLandingObservation memoryObservation,
+        ref FilteredGameMovementTelemetry filteredMemoryTelemetry,
+        ref AdaptiveMemoryStrafeDecision adaptiveMemoryDecision,
+        ref StraightComboPhase phase,
+        ref long cycleCount,
+        ref int syntheticMouseOffsetX,
+        ref bool isMemoryFeedbackActive,
+        ref long lastProcessedMemoryObservationTimestamp,
+        ref long lastPhysicalMouseTimestamp,
+        ref long pendingPhysicalHandoffAfterTimestamp,
+        ref int pendingPhysicalHandoffAfterCommandTick,
+        ref MovementKeys movementKeys)
+    {
+        if (isForwardKeyDown)
+        {
+            _mouseDeltaSource.Clear();
+            physicalSteeringIntent.Reset();
+            wasForwardBlocked = true;
+            lastPhysicalSteeringAt = now;
+            nextMouseAt = now + options.StraightComboResumeDelay;
+            planner.RebaseAtCurrentView();
+            memoryTelemetryFilter.Reset();
+            adaptiveMemoryController.Reset();
+            filteredMemoryTelemetry = default;
+            adaptiveMemoryDecision = default;
+            syntheticMouseOffsetX = 0;
+            isMemoryFeedbackActive = false;
+            lastProcessedMemoryObservationTimestamp = 0;
+            lastPhysicalMouseTimestamp = 0;
+            pendingPhysicalHandoffAfterTimestamp = 0;
+            pendingPhysicalHandoffAfterCommandTick = -1;
+            phase = StraightComboPhase.WaitingForForwardRelease;
+            return TrySetMovement(MovementKeys.None, ref movementKeys);
+        }
+
+        if (justActivated || wasForwardBlocked)
+        {
+            _mouseDeltaSource.Clear();
+            physicalSteeringIntent.Reset();
+            wasForwardBlocked = false;
+            lastPhysicalSteeringAt = now;
+            nextMouseAt = now + options.StraightComboResumeDelay;
+            planner.RebaseAtCurrentView();
+            memoryTelemetryFilter.Reset();
+            adaptiveMemoryController.Reset();
+            filteredMemoryTelemetry = default;
+            adaptiveMemoryDecision = default;
+            syntheticMouseOffsetX = 0;
+            isMemoryFeedbackActive = false;
+            lastProcessedMemoryObservationTimestamp = 0;
+            lastPhysicalMouseTimestamp = 0;
+            pendingPhysicalHandoffAfterTimestamp = 0;
+            pendingPhysicalHandoffAfterCommandTick = -1;
+            phase = StraightComboPhase.Arming;
+            return TrySetMovement(MovementKeys.None, ref movementKeys);
+        }
+
+        // Cập nhật telemetry ngay cả khi chuột vật lý đang giữ quyền điều khiển.
+        // Nhờ vậy option memory không mất velocity/yaw/tick thật rồi phải warm-up
+        // lại từ đầu đúng lúc auto tiếp quản sau một cú rẽ.
+        var usesAdaptiveMemory =
+            options.StraightComboControlMode == StraightComboControlMode.MemoryFeedback;
+
+        // Drain hardware input before evaluating a memory handoff anchor. Clear()
+        // cannot remove the corresponding motion from CS2, and processing memory
+        // first could therefore accept a route snapshot that predates a queued raw
+        // packet. Keep a monotonic watermark even for net-zero/reversal batches.
+        var physicalDelta = default(MouseDelta);
+        var hasFreshPhysicalDelta = false;
+        var physicalDirection = MovementKeys.None;
+        if (options.StraightComboMouseSteeringEnabled)
+        {
+            physicalDelta = _mouseDeltaSource.Drain();
+            var hasHardwarePacket = physicalDelta.HasMovement && physicalDelta.LastTimestamp > 0;
+            if (hasHardwarePacket)
+            {
+                lastPhysicalMouseTimestamp = Math.Max(
+                    lastPhysicalMouseTimestamp,
+                    physicalDelta.LastTimestamp);
+
+                // A sub-threshold packet is still proof that the user has not
+                // stopped moving the mouse. Thresholding only controls A/D flips;
+                // it must not control the physical-steering release timer.
+                if (IsPhysicalSteeringPhase(phase))
+                {
+                    lastPhysicalSteeringAt = now;
+                }
+
+                // A packet received during the neutral handoff invalidates any
+                // route captured earlier in that window. Preserve it as a new
+                // fence instead of deleting it from the accumulator.
+                if (usesAdaptiveMemory && phase == StraightComboPhase.ResumingAutomatic)
+                {
+                    adaptiveMemoryController.ResetForPendingPhysicalHandoff();
+                    adaptiveMemoryDecision = default;
+                    isMemoryFeedbackActive = false;
+                    pendingPhysicalHandoffAfterTimestamp = Math.Max(
+                        Math.Max(1, pendingPhysicalHandoffAfterTimestamp),
+                        lastPhysicalMouseTimestamp);
+                    pendingPhysicalHandoffAfterCommandTick = ResolveCommandTickFence(
+                        memoryObservation,
+                        pendingPhysicalHandoffAfterCommandTick);
+                }
+                else if (pendingPhysicalHandoffAfterTimestamp > 0)
+                {
+                    pendingPhysicalHandoffAfterTimestamp = Math.Max(
+                        pendingPhysicalHandoffAfterTimestamp,
+                        lastPhysicalMouseTimestamp);
+                    pendingPhysicalHandoffAfterCommandTick = ResolveCommandTickFence(
+                        memoryObservation,
+                        pendingPhysicalHandoffAfterCommandTick);
+                }
+            }
+
+            hasFreshPhysicalDelta = IsFreshMouseDelta(
+                physicalDelta,
+                options.StrafeReleaseDelay);
+            var horizontalIntentX = physicalDelta.HorizontalIntentX;
+            if (!usesAdaptiveMemory)
+            {
+                physicalSteeringIntent.Reset();
+                physicalDirection = hasFreshPhysicalDelta && horizontalIntentX <= -options.StrafeDeadZone
+                    ? MovementKeys.Left
+                    : hasFreshPhysicalDelta && horizontalIntentX >= options.StrafeDeadZone
+                        ? MovementKeys.Right
+                        : MovementKeys.None;
+            }
+            else
+            {
+                // Feed the latest signed run rather than only net X. A left/right
+                // reversal can cancel to zero between two 2 ms engine drains.
+                physicalDirection = physicalSteeringIntent.Observe(
+                    physicalDelta,
+                    hasFreshPhysicalDelta,
+                    options.StrafeDeadZone,
+                    now);
+            }
+        }
+
+        var nowTimestamp = Stopwatch.GetTimestamp();
+        var hasCurrentMovementObservation = usesAdaptiveMemory &&
+                                            memoryObservation.IsSupported &&
+                                            memoryObservation.IsValid &&
+                                            memoryObservation.MovementTelemetry is not null;
+        if (hasCurrentMovementObservation &&
+            memoryObservation.MovementTelemetry is { } movementTelemetry &&
+            memoryObservation.Timestamp != lastProcessedMemoryObservationTimestamp)
+        {
+            // Handoff chỉ được khóa bằng snapshot đọc SAU raw packet cuối. Khi tốc
+            // độ đủ lớn, velocity heading là trajectory thật cần tiếp tục; view yaw
+            // lúc vừa air-strafe thường còn là lead angle và không phải đường thẳng.
+            if (physicalDirection == MovementKeys.None &&
+                pendingPhysicalHandoffAfterTimestamp > 0 &&
+                CanAcceptPhysicalHandoffObservation(
+                    memoryObservation,
+                    Math.Max(pendingPhysicalHandoffAfterTimestamp, lastPhysicalMouseTimestamp),
+                    pendingPhysicalHandoffAfterCommandTick,
+                    Max(options.StrafeReleaseDelay, MinimumPhysicalHandoffQuietPeriod)) &&
+                !IsVisualObservationStale(memoryObservation, options.MaximumVisualAge) &&
+                TryResolvePhysicalHandoffRoute(movementTelemetry, out var handoffRouteHeading))
+            {
+                adaptiveMemoryController.ResetForPhysicalHandoff(
+                    handoffRouteHeading,
+                    movementTelemetry.ViewYawDegrees);
+                pendingPhysicalHandoffAfterTimestamp = 0;
+                pendingPhysicalHandoffAfterCommandTick = -1;
+            }
+
+            lastProcessedMemoryObservationTimestamp = memoryObservation.Timestamp;
+            filteredMemoryTelemetry = memoryTelemetryFilter.Observe(
+                movementTelemetry,
+                memoryObservation.Timestamp,
+                nowTimestamp);
+            if (filteredMemoryTelemetry.ShouldRebase ||
+                filteredMemoryTelemetry.Status == GameMovementTelemetryFilterStatus.Grounded)
+            {
+                // Reset controller state at contact, nhưng giữ nguyên planner và
+                // input hiện tại; tick estimator của filter vẫn được bảo toàn.
+                adaptiveMemoryController.ResetForGroundContact();
+                adaptiveMemoryDecision = default;
+                if (filteredMemoryTelemetry.ShouldRebase &&
+                    phase is not (StraightComboPhase.Arming or StraightComboPhase.ResumingAutomatic))
+                {
+                    nextMouseAt = Min(nextMouseAt, now);
+                }
+            }
+            else if (!filteredMemoryTelemetry.IsReady)
+            {
+                // Không mang integral/hysteresis cũ qua một mẫu bị filter loại.
+                adaptiveMemoryController.ResetForTelemetryGap();
+                adaptiveMemoryDecision = default;
+            }
+        }
+        else if (!hasCurrentMovementObservation)
+        {
+            // Không reset filter chỉ vì reader chưa hoàn tất sample kế tiếp hoặc
+            // observation vừa quá tuổi. Reset lặp trên cùng timestamp khiến warm-up
+            // không bao giờ đủ mẫu và khóa option 2 ở FILTER STALE vĩnh viễn.
+            adaptiveMemoryController.ResetForTelemetryGap();
+            adaptiveMemoryDecision = default;
+        }
+
+        // A filtered sample from before the final raw packet may still be Ready.
+        // Keep the filter history warm across physical steering, but never let
+        // the controller consume it until a post-handoff read window has passed
+        // the timestamp/tick fence and established the new route anchor.
+        var isWaitingForPhysicalHandoffAnchor = usesAdaptiveMemory &&
+                                                pendingPhysicalHandoffAfterTimestamp > 0;
+        var controllerTelemetry = hasCurrentMovementObservation &&
+                                  !isWaitingForPhysicalHandoffAnchor
+            ? filteredMemoryTelemetry
+            : filteredMemoryTelemetry with { IsReady = false };
+        if (!usesAdaptiveMemory || !controllerTelemetry.IsReady)
+        {
+            isMemoryFeedbackActive = false;
+        }
+
+        // Raw mouse vẫn có ưu tiên tuyệt đối về actuation sau khi qua hand-off fence.
+        if (options.StraightComboMouseSteeringEnabled)
+        {
+            if (physicalDirection != MovementKeys.None)
+            {
+                pendingPhysicalHandoffAfterTimestamp = 0;
+                pendingPhysicalHandoffAfterCommandTick = -1;
+                if (!IsPhysicalSteeringPhase(phase))
+                {
+                    // Không trả OffsetX về camera bằng một mouse MOVE ngược. Hướng
+                    // hiện tại (bao gồm phần cung đang dở và thao tác của người chơi)
+                    // trở thành mốc 0 mới để tránh cú snap khi giành quyền điều khiển.
+                    planner.RebaseAtCurrentView();
+                    adaptiveMemoryController.Reset();
+                    adaptiveMemoryDecision = default;
+                    syntheticMouseOffsetX = 0;
+                    isMemoryFeedbackActive = false;
+                }
+
+                lastPhysicalSteeringAt = now;
+                phase = physicalDirection == MovementKeys.Left
+                    ? StraightComboPhase.PhysicalSteeringLeft
+                    : StraightComboPhase.PhysicalSteeringRight;
+                return TrySetMovement(physicalDirection, ref movementKeys);
+            }
+
+            if (IsPhysicalSteeringPhase(phase))
+            {
+                if (now - lastPhysicalSteeringAt < options.StrafeReleaseDelay)
+                {
+                    // Giữ A/D cuối cùng giữa các raw packet của cùng một cú rê.
+                    return true;
+                }
+
+                // Chuột đã thật sự dừng: nhả A/D, lấy raw yaw cuối làm baseline.
+                var lastPhysicalDirection = phase == StraightComboPhase.PhysicalSteeringLeft
+                    ? MovementKeys.Left
+                    : MovementKeys.Right;
+                if (usesAdaptiveMemory)
+                {
+                    // Filter vẫn quan sát liên tục trong lúc user rẽ, nên không xóa
+                    // EMA/tick cadence đúng lúc trao quyền. Controller transient và
+                    // read-window fence đủ để một snapshot cũ không thể trở thành
+                    // route; giữ filter warm tránh chuỗi WARMING-UP/STALE vô hạn.
+                    planner.RebaseAtCurrentView();
+                    adaptiveMemoryController.ResetForPendingPhysicalHandoff();
+                    pendingPhysicalHandoffAfterTimestamp = Math.Max(1, lastPhysicalMouseTimestamp);
+                    pendingPhysicalHandoffAfterCommandTick = ResolveCommandTickFence(
+                        memoryObservation,
+                        fallback: -1);
+                }
+                else
+                {
+                    planner.RebaseAfterPhysicalSteering(lastPhysicalDirection);
+                    adaptiveMemoryController.Reset();
+                }
+                adaptiveMemoryDecision = default;
+                syntheticMouseOffsetX = 0;
+                isMemoryFeedbackActive = false;
+                nextMouseAt = now + options.StraightComboResumeDelay;
+                phase = StraightComboPhase.ResumingAutomatic;
+                return TrySetMovement(MovementKeys.None, ref movementKeys);
+            }
+        }
+
+        if (now < nextMouseAt)
+        {
+            return true;
+        }
+
+        if (usesAdaptiveMemory &&
+            pendingPhysicalHandoffAfterTimestamp > 0 &&
+            HasPhysicalHandoffTimedOut(
+                pendingPhysicalHandoffAfterTimestamp,
+                nowTimestamp,
+                options.StrafeReleaseDelay + MaximumPhysicalHandoffWait))
+        {
+            // Reader attach/gap must not turn option 2 into a permanent neutral
+            // state. The planner was rebased at physical release, so after a
+            // bounded wait it is safe to resume the unchanged legacy A/D+mouse
+            // path. A later Ready sample may capture a fresh adaptive route again.
+            adaptiveMemoryController.Reset();
+            adaptiveMemoryDecision = default;
+            pendingPhysicalHandoffAfterTimestamp = 0;
+            pendingPhysicalHandoffAfterCommandTick = -1;
+            isMemoryFeedbackActive = false;
+        }
+
+        if (usesAdaptiveMemory &&
+            controllerTelemetry.Phase is GameMovementTelemetryPhase.GroundContact or
+                GameMovementTelemetryPhase.Grounded)
+        {
+            // Ground dwell không được consume planner step. Trước đây nextMouseAt
+            // bị kéo về now mỗi poll 2 ms nên planner chạy nhanh gấp đôi khi đứng
+            // đất, làm side sau landing phụ thuộc dwell time và tạo bias trái/phải.
+            return TrySetMovement(MovementKeys.None, ref movementKeys);
+        }
+
+        var step = planner.PeekNextStep();
+        if (usesAdaptiveMemory &&
+            adaptiveMemoryController.TryCorrect(
+                step,
+                controllerTelemetry,
+                nowTimestamp,
+                syntheticMouseOffsetX,
+                out var adaptiveStep))
+        {
+            step = adaptiveStep;
+            isMemoryFeedbackActive = true;
+        }
+        else if (usesAdaptiveMemory)
+        {
+            // Nếu adaptive đã đổi count ở đầu cycle rồi telemetry rớt đúng cuối
+            // cycle, raw planner step không đủ để đóng actual yaw. Fallback vẫn
+            // dùng số offset đã thực sự phát để bù phần correction còn lại.
+            double? recoveryYaw = null;
+            if (memoryObservation.IsSupported &&
+                memoryObservation.IsValid &&
+                memoryObservation.MovementTelemetry is { } rawMovement &&
+                !IsVisualObservationStale(memoryObservation, options.MaximumVisualAge) &&
+                double.IsFinite(rawMovement.ViewYawDegrees))
+            {
+                recoveryYaw = rawMovement.ViewYawDegrees;
+            }
+
+            step = adaptiveMemoryController.RecoverBoundedRoute(
+                step,
+                syntheticMouseOffsetX,
+                recoveryYaw,
+                recoveryYaw.HasValue ? memoryObservation.Timestamp : 0);
+            isMemoryFeedbackActive = false;
+        }
+
+        adaptiveMemoryDecision = adaptiveMemoryController.LastDecision;
+        var freezePlanner = usesAdaptiveMemory &&
+                            ShouldFreezeAdaptivePlanner(
+                                adaptiveMemoryDecision.Status,
+                                step.Movement);
+
+        var accepted = step.MouseDeltaX == 0
+            ? TrySetMovement(step.Movement, ref movementKeys)
+            : _straightComboSender.TryApplyStep(step.Movement, step.MouseDeltaX);
+        if (!accepted)
+        {
+            return false;
+        }
+
+        movementKeys = step.Movement;
+        phase = step.Phase;
+        syntheticMouseOffsetX = checked(syntheticMouseOffsetX + step.MouseDeltaX);
+        if (!freezePlanner)
+        {
+            planner.CommitNextStep();
+        }
+
+        if (!freezePlanner && step.CompletesCycle)
+        {
+            cycleCount++;
+            // Không được xóa giả số dư. Controller memory đóng actual count về 0;
+            // nếu một invariant bị phá, giữ nguyên số thật để cycle sau tiếp tục
+            // bù và để overlay không báo sai rằng camera đã trở lại centerline.
+        }
+
+        nextMouseAt += options.StraightComboMouseStepInterval;
+        if (nextMouseAt <= now)
+        {
+            // Scheduler trễ chỉ làm chậm quỹ đạo; không replay mouse MOVE thành burst.
+            nextMouseAt = now + options.StraightComboMouseStepInterval;
+        }
+
+        return true;
+    }
+
+    private static bool IsPhysicalSteeringPhase(StraightComboPhase phase) =>
+        phase is StraightComboPhase.PhysicalSteeringLeft or StraightComboPhase.PhysicalSteeringRight;
+
+    internal static bool ShouldFreezeAdaptivePlanner(
+        AdaptiveMemoryStrafeStatus status,
+        MovementKeys movement) =>
+        status is AdaptiveMemoryStrafeStatus.WaitingForHandoffAnchor or
+            AdaptiveMemoryStrafeStatus.YawOnlyRecovery or
+            AdaptiveMemoryStrafeStatus.StaleRouteHold or
+            AdaptiveMemoryStrafeStatus.WaitingForFreshTick ||
+        (status == AdaptiveMemoryStrafeStatus.Applied && movement == MovementKeys.None);
+
+    private static bool HasPhysicalHandoffTimedOut(
+        long fenceTimestamp,
+        long nowTimestamp,
+        TimeSpan maximumWait)
+    {
+        if (fenceTimestamp <= 0 ||
+            nowTimestamp < fenceTimestamp ||
+            maximumWait <= TimeSpan.Zero)
+        {
+            return false;
+        }
+
+        return Stopwatch.GetElapsedTime(fenceTimestamp, nowTimestamp) >= maximumWait;
+    }
+
     private static bool IsFreshMouseDelta(MouseDelta delta, TimeSpan maximumAge)
     {
         if (!delta.HasMovement || delta.LastTimestamp <= 0)
@@ -458,6 +1185,70 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
         var age = Stopwatch.GetElapsedTime(delta.LastTimestamp, Stopwatch.GetTimestamp());
         return age >= TimeSpan.Zero && age <= maximumAge;
     }
+
+    private static bool TryResolvePhysicalHandoffRoute(
+        in GameMovementTelemetry telemetry,
+        out double routeHeadingDegrees)
+    {
+        routeHeadingDegrees = 0d;
+        if (!double.IsFinite(telemetry.ViewYawDegrees) ||
+            !double.IsFinite(telemetry.VelocityX) ||
+            !double.IsFinite(telemetry.VelocityY))
+        {
+            return false;
+        }
+
+        var horizontalSpeed = Math.Sqrt(
+            (telemetry.VelocityX * telemetry.VelocityX) +
+            (telemetry.VelocityY * telemetry.VelocityY));
+        routeHeadingDegrees = horizontalSpeed >= 80d
+            ? Math.Atan2(telemetry.VelocityY, telemetry.VelocityX) * (180d / Math.PI)
+            : telemetry.ViewYawDegrees;
+        return double.IsFinite(routeHeadingDegrees);
+    }
+
+    internal static bool CanAcceptPhysicalHandoffObservation(
+        VisualLandingObservation observation,
+        long rawInputFenceTimestamp,
+        int commandTickFence,
+        TimeSpan minimumQuietPeriod)
+    {
+        ArgumentNullException.ThrowIfNull(observation);
+        if (rawInputFenceTimestamp <= 0 ||
+            minimumQuietPeriod < TimeSpan.Zero ||
+            !observation.IsSupported ||
+            !observation.IsValid ||
+            !observation.HasMovementTelemetry ||
+            !observation.HasReadWindow ||
+            observation.ReadStartTimestamp <= rawInputFenceTimestamp)
+        {
+            return false;
+        }
+
+        var quietBeforeRead = Stopwatch.GetElapsedTime(
+            rawInputFenceTimestamp,
+            observation.ReadStartTimestamp);
+        if (quietBeforeRead < minimumQuietPeriod)
+        {
+            return false;
+        }
+
+        if (commandTickFence < 0)
+        {
+            return true;
+        }
+
+        return observation.CommandTick is int commandTick &&
+               commandTick >= 0 &&
+               commandTick > commandTickFence;
+    }
+
+    private static int ResolveCommandTickFence(
+        VisualLandingObservation observation,
+        int fallback) =>
+        observation.CommandTick is int commandTick && commandTick >= 0
+            ? commandTick
+            : fallback;
 
     private bool TrySetMovement(MovementKeys desired, ref MovementKeys movementKeys)
     {
@@ -510,8 +1301,110 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
         return age < TimeSpan.Zero || age > maximumAge;
     }
 
-    private static async Task<(int Generation, VisualLandingObservation Observation)> CompleteVisualAnalysisAsync(
-        Task<(int Generation, VisualLandingObservation Observation)> analysisTask)
+    internal static bool CanRephaseMemoryCombo(
+        VisualLandingObservation observation,
+        bool isMemoryFeedbackActive,
+        TimeSpan maximumAge) =>
+        isMemoryFeedbackActive &&
+        observation.IsSupported &&
+        observation.IsValid &&
+        observation.IsContactLikely &&
+        observation.HasMovementTelemetry &&
+        observation.Timestamp > 0 &&
+        !IsVisualObservationStale(observation, maximumAge);
+
+    private static MemoryFeedbackState ResolveMemoryFeedbackState(
+        BunnyHopOptions options,
+        VisualLandingObservation observation,
+        in FilteredGameMovementTelemetry telemetry,
+        in AdaptiveMemoryStrafeDecision decision,
+        StraightComboPhase phase,
+        bool isMemoryFeedbackActive) =>
+        ResolveMemoryFeedbackState(
+            options.StraightComboControlMode,
+            options.StrafeMode,
+            observation,
+            telemetry,
+            decision,
+            phase,
+            isMemoryFeedbackActive);
+
+    private static MemoryFeedbackState ResolveMemoryFeedbackState(
+        StraightComboControlMode controlMode,
+        BunnyHopStrafeMode strafeMode,
+        VisualLandingObservation observation,
+        in FilteredGameMovementTelemetry telemetry,
+        in AdaptiveMemoryStrafeDecision decision,
+        StraightComboPhase phase,
+        bool isMemoryFeedbackActive)
+    {
+        if (controlMode != StraightComboControlMode.MemoryFeedback ||
+            strafeMode != BunnyHopStrafeMode.AutomaticStraightLine)
+        {
+            return MemoryFeedbackState.Disabled;
+        }
+
+        if (IsPhysicalSteeringPhase(phase))
+        {
+            return MemoryFeedbackState.PhysicalOverride;
+        }
+
+        if (telemetry.Status is GameMovementTelemetryFilterStatus.GroundContact or
+            GameMovementTelemetryFilterStatus.Grounded)
+        {
+            return MemoryFeedbackState.LandingSynchronized;
+        }
+
+        if (decision.Status == AdaptiveMemoryStrafeStatus.WaitingForHandoffAnchor)
+        {
+            return MemoryFeedbackState.WaitingForHandoffAnchor;
+        }
+
+        if (decision.Status == AdaptiveMemoryStrafeStatus.YawOnlyRecovery)
+        {
+            return MemoryFeedbackState.YawOnlyRecovery;
+        }
+
+        if (decision.Status == AdaptiveMemoryStrafeStatus.StaleRouteHold)
+        {
+            return MemoryFeedbackState.StaleHold;
+        }
+
+        if (decision.Status == AdaptiveMemoryStrafeStatus.LegacyRouteFallback)
+        {
+            // The complete legacy A/D+mouse pair is actively running, so this is
+            // a deliberate liveness fallback rather than another filter warm-up.
+            return MemoryFeedbackState.SafetyFallback;
+        }
+
+        if (isMemoryFeedbackActive)
+        {
+            return MemoryFeedbackState.Active;
+        }
+
+        if (!observation.IsSupported || !observation.IsValid || !observation.HasMovementTelemetry)
+        {
+            return MemoryFeedbackState.WaitingForTelemetry;
+        }
+
+        if (telemetry.Status is GameMovementTelemetryFilterStatus.None or
+            GameMovementTelemetryFilterStatus.WarmingUp or
+            GameMovementTelemetryFilterStatus.GapReset or
+            GameMovementTelemetryFilterStatus.CommandTickGap or
+            GameMovementTelemetryFilterStatus.JumpBoundary ||
+            (telemetry.Status == GameMovementTelemetryFilterStatus.Duplicate && !telemetry.IsReady) ||
+            (telemetry.IsReady &&
+             decision.Status is AdaptiveMemoryStrafeStatus.Inactive or
+                 AdaptiveMemoryStrafeStatus.TelemetryNotReady))
+        {
+            return MemoryFeedbackState.Filtering;
+        }
+
+        return MemoryFeedbackState.SafetyFallback;
+    }
+
+    private static async Task<(long Generation, VisualLandingObservation Observation)> CompleteVisualAnalysisAsync(
+        Task<(long Generation, VisualLandingObservation Observation)> analysisTask)
     {
         try
         {
@@ -529,22 +1422,70 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
         }
     }
 
+    private (long Generation, VisualLandingObservation Observation) AnalyzeLanding(
+        long generation,
+        CancellationToken cancellationToken)
+    {
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return (
+                generation,
+                VisualLandingObservation.Unknown(
+                    Stopwatch.GetTimestamp(),
+                    isSupported: true,
+                    isValid: false,
+                    "analysis-cancelled"));
+        }
+
+        var observation = _visualLandingEstimator.Analyze(generation);
+        if (!cancellationToken.IsCancellationRequested)
+        {
+            return (generation, observation);
+        }
+
+        return (
+            generation,
+            VisualLandingObservation.Unknown(
+                Stopwatch.GetTimestamp(),
+                isSupported: observation.IsSupported,
+                isValid: false,
+                "analysis-cancelled"));
+    }
+
     private static TimeSpan Max(TimeSpan left, TimeSpan right) => left >= right ? left : right;
 
-    private static string MessageFor(BunnyHopPhase phase, BunnyHopOptions options, bool isForwardKeyDown) => phase switch
-    {
-        BunnyHopPhase.WaitingForGame => "Đang chờ cửa sổ Counter-Strike 2 ở foreground.",
-        BunnyHopPhase.Ready => "Sẵn sàng — giữ phím kích hoạt để bunny hop.",
-        BunnyHopPhase.Active when options.AutoStrafeEnabled && isForwardKeyDown =>
-            "Đang phát Space — hãy thả W để auto-strafe ghép A/D theo chuột.",
-        BunnyHopPhase.Active when options.AutoStrafeEnabled && options.UseVisualLandingEstimate =>
-            "Đang phát Space, ghép A/D theo chuột và ước lượng tiếp đất bằng hình ảnh.",
-        BunnyHopPhase.Active when options.AutoStrafeEnabled => "Đang phát Space và ghép A/D theo hướng chuột.",
-        BunnyHopPhase.Active when options.UseVisualLandingEstimate => "Đang phát Space và ước lượng nhịp tiếp đất bằng hình ảnh.",
-        BunnyHopPhase.Active => "Đang phát nhịp Space.",
-        BunnyHopPhase.Paused => "Đã mất focus CS2 — toàn bộ input mô phỏng được tạm dừng.",
-        _ => string.Empty,
-    };
+    private static TimeSpan Min(TimeSpan left, TimeSpan right) => left <= right ? left : right;
+
+    private static string MessageFor(
+        BunnyHopPhase phase,
+        BunnyHopOptions options,
+        bool isForwardKeyDown,
+        bool requiresStraightComboRearm) => phase switch
+        {
+            BunnyHopPhase.WaitingForGame => "Đang chờ cửa sổ Counter-Strike 2 ở foreground.",
+            BunnyHopPhase.Ready => "Sẵn sàng — giữ phím kích hoạt để bunny hop.",
+            BunnyHopPhase.Paused when requiresStraightComboRearm =>
+                "Auto combo đã khóa sau khi mất focus — hãy nhả rồi giữ lại phím kích hoạt.",
+            BunnyHopPhase.Active when options.StrafeMode == BunnyHopStrafeMode.AutomaticStraightLine && isForwardKeyDown =>
+                "Đang phát Space lấy đà — hãy thả W để bắt đầu combo A/D + chuột tự động.",
+            BunnyHopPhase.Active when options.StrafeMode == BunnyHopStrafeMode.AutomaticStraightLine &&
+                                      options.StraightComboControlMode == StraightComboControlMode.MemoryFeedback =>
+                "Đang chạy Auto Combo adaptive A/D + mouse từ telemetry memory đã lọc; tự fallback đúng quỹ đạo cũ khi mẫu chưa đủ an toàn.",
+            BunnyHopPhase.Active when options.StrafeMode == BunnyHopStrafeMode.AutomaticStraightLine && options.UseVisualLandingEstimate =>
+                "Đang chạy combo đường thẳng Space + A/D + chuột và căn nhịp từ trạng thái on-ground.",
+            BunnyHopPhase.Active when options.StrafeMode == BunnyHopStrafeMode.AutomaticStraightLine =>
+                "Đang chạy combo đường thẳng Space + A/D + chuột tự động.",
+            BunnyHopPhase.Active when options.StrafeMode == BunnyHopStrafeMode.FollowPhysicalMouse && isForwardKeyDown =>
+                "Đang phát Space — hãy thả W để auto-strafe ghép A/D theo chuột.",
+            BunnyHopPhase.Active when options.StrafeMode == BunnyHopStrafeMode.FollowPhysicalMouse && options.UseVisualLandingEstimate =>
+                "Đang phát Space, ghép A/D theo chuột và đọc trạng thái tiếp đất từ memory game.",
+            BunnyHopPhase.Active when options.StrafeMode == BunnyHopStrafeMode.FollowPhysicalMouse =>
+                "Đang phát Space và ghép A/D theo hướng chuột.",
+            BunnyHopPhase.Active when options.UseVisualLandingEstimate => "Đang phát Space và đọc trạng thái tiếp đất từ memory game.",
+            BunnyHopPhase.Active => "Đang phát nhịp Space.",
+            BunnyHopPhase.Paused => "Đã mất focus CS2 — toàn bộ input mô phỏng được tạm dừng.",
+            _ => string.Empty,
+        };
 
     private static void ReportFailure(
         IProgress<BunnyHopUpdate> progress,
@@ -553,6 +1494,13 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
         bool isActivationKeyDown,
         bool isCs2Foreground,
         bool isForwardKeyDown,
+        BunnyHopStrafeMode strafeMode,
+        StraightComboPhase straightComboPhase,
+        int syntheticMouseOffsetX,
+        long straightComboCycleCount,
+        bool requiresStraightComboRearm,
+        StraightComboControlMode straightComboControlMode,
+        bool isMemoryFeedbackActive,
         VisualLandingObservation visualObservation) =>
         Report(
             progress,
@@ -563,8 +1511,15 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
             isCs2Foreground,
             isForwardKeyDown,
             MovementKeys.None,
+            strafeMode,
+            straightComboPhase,
+            syntheticMouseOffsetX,
+            straightComboCycleCount,
+            requiresStraightComboRearm,
             visualObservation,
-            "Windows đã từ chối mô phỏng input. Nếu CS2 chạy bằng quyền quản trị, hãy mở tool cùng quyền rồi thử lại.");
+            "Windows đã từ chối mô phỏng input. Nếu CS2 chạy bằng quyền quản trị, hãy mở tool cùng quyền rồi thử lại.",
+            straightComboControlMode,
+            isMemoryFeedbackActive);
 
     private static void Report(
         IProgress<BunnyHopUpdate> progress,
@@ -575,8 +1530,17 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
         bool isCs2Foreground,
         bool isForwardKeyDown,
         MovementKeys movementKeys,
+        BunnyHopStrafeMode strafeMode,
+        StraightComboPhase straightComboPhase,
+        int syntheticMouseOffsetX,
+        long straightComboCycleCount,
+        bool requiresStraightComboRearm,
         VisualLandingObservation visualObservation,
-        string? message) =>
+        string? message,
+        StraightComboControlMode straightComboControlMode = StraightComboControlMode.PredictedTrajectory,
+        bool isMemoryFeedbackActive = false,
+        FilteredGameMovementTelemetry filteredMemoryTelemetry = default,
+        AdaptiveMemoryStrafeDecision adaptiveMemoryDecision = default) =>
         progress.Report(new BunnyHopUpdate
         {
             Phase = phase,
@@ -586,6 +1550,65 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
             IsCs2Foreground = isCs2Foreground,
             IsForwardKeyDown = isForwardKeyDown,
             MovementKeys = movementKeys,
+            StrafeMode = strafeMode,
+            StraightComboPhase = straightComboPhase,
+            SyntheticMouseOffsetX = syntheticMouseOffsetX,
+            StraightComboCycleCount = straightComboCycleCount,
+            RequiresStraightComboRearm = requiresStraightComboRearm,
+            StraightComboControlMode = straightComboControlMode,
+            IsMemoryFeedbackActive = isMemoryFeedbackActive,
+            MemoryFeedbackState = ResolveMemoryFeedbackState(
+                straightComboControlMode,
+                strafeMode,
+                visualObservation,
+                filteredMemoryTelemetry,
+                adaptiveMemoryDecision,
+                straightComboPhase,
+                isMemoryFeedbackActive),
+            MemoryFilterStatus = filteredMemoryTelemetry.Status switch
+            {
+                GameMovementTelemetryFilterStatus.None => string.Empty,
+                GameMovementTelemetryFilterStatus.Duplicate when filteredMemoryTelemetry.IsReady =>
+                    GameMovementTelemetryFilterStatus.Ready.ToString(),
+                _ => filteredMemoryTelemetry.Status.ToString(),
+            },
+            MemoryControllerStatus = adaptiveMemoryDecision.Status == AdaptiveMemoryStrafeStatus.Inactive
+                ? string.Empty
+                : adaptiveMemoryDecision.Status.ToString(),
+            IsMemoryTelemetryValid = visualObservation.IsSupported &&
+                                     visualObservation.IsValid &&
+                                     visualObservation.HasMovementTelemetry,
+            MemoryHorizontalSpeed = filteredMemoryTelemetry.SampleTimestamp > 0
+                ? filteredMemoryTelemetry.HorizontalSpeed
+                : visualObservation.HasMovementTelemetry
+                    ? visualObservation.HorizontalSpeed
+                    : 0d,
+            MemoryVerticalVelocity = filteredMemoryTelemetry.SampleTimestamp > 0
+                ? filteredMemoryTelemetry.VelocityZ
+                : visualObservation.HasMovementTelemetry
+                    ? visualObservation.VelocityZ
+                    : 0d,
+            MemoryTelemetryConfidence = filteredMemoryTelemetry.Confidence,
+            MemoryTickConfidence = filteredMemoryTelemetry.TickConfidence,
+            MemoryRouteErrorDegrees = adaptiveMemoryDecision.RouteErrorDegrees,
+            MemoryViewRouteErrorDegrees = adaptiveMemoryDecision.ViewRouteErrorDegrees,
+            MemoryMouseDeltaX = adaptiveMemoryDecision.MouseDeltaX,
+            IsMemoryTickSynchronized = filteredMemoryTelemetry.UsesExactCommandTick,
+            HasMemoryEnvironmentTelemetry = filteredMemoryTelemetry.HasEnvironmentTelemetry,
+            HasMemoryTerrainTelemetry = filteredMemoryTelemetry.HasTerrainTelemetry,
+            HasMemoryStaminaTelemetry = filteredMemoryTelemetry.HasStaminaTelemetry,
+            MemoryStamina = filteredMemoryTelemetry.HasStaminaTelemetry
+                ? filteredMemoryTelemetry.Stamina
+                : null,
+            MemoryGroundSlopeDegrees = filteredMemoryTelemetry.HasTerrainTelemetry
+                ? filteredMemoryTelemetry.GroundSlopeDegrees
+                : null,
+            MemorySurfaceFriction = filteredMemoryTelemetry.HasTerrainTelemetry
+                ? filteredMemoryTelemetry.SurfaceFriction
+                : null,
+            MemoryCommandTick = filteredMemoryTelemetry.UsesExactCommandTick
+                ? filteredMemoryTelemetry.CommandTick
+                : null,
             VisualLandingState = visualObservation.State,
             VisualConfidence = visualObservation.Confidence,
             IsVisualLandingSupported = visualObservation.IsSupported,
@@ -593,15 +1616,84 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
             Message = message,
         });
 
-    private sealed class NullMovementInputSender : IMovementInputSender
+    private sealed class PhysicalSteeringIntentFilter
+    {
+        private static readonly TimeSpan IntentWindow = TimeSpan.FromMilliseconds(40);
+
+        private long _accumulatedX;
+        private TimeSpan _lastMovementAt = TimeSpan.MinValue;
+
+        internal MovementKeys Observe(
+            in MouseDelta delta,
+            bool hasFreshDelta,
+            int configuredDeadZone,
+            TimeSpan now)
+        {
+            if (_lastMovementAt != TimeSpan.MinValue && now - _lastMovementAt > IntentWindow)
+            {
+                Reset();
+            }
+
+            if (!hasFreshDelta)
+            {
+                return MovementKeys.None;
+            }
+
+            var horizontalIntentX = delta.HorizontalIntentX;
+            if (horizontalIntentX == 0)
+            {
+                _lastMovementAt = now;
+                return MovementKeys.None;
+            }
+
+            if (_accumulatedX != 0 && Math.Sign(_accumulatedX) != Math.Sign(horizontalIntentX))
+            {
+                _accumulatedX = 0;
+            }
+
+            _accumulatedX = Math.Clamp(_accumulatedX + horizontalIntentX, -1_024L, 1_024L);
+            _lastMovementAt = now;
+            var confirmationThreshold = Math.Max(configuredDeadZone, 4);
+            if (Math.Abs(_accumulatedX) < confirmationThreshold)
+            {
+                return MovementKeys.None;
+            }
+
+            var direction = _accumulatedX < 0
+                ? MovementKeys.Left
+                : MovementKeys.Right;
+            Reset();
+            return direction;
+        }
+
+        internal void Reset()
+        {
+            _accumulatedX = 0;
+            _lastMovementAt = TimeSpan.MinValue;
+        }
+    }
+
+    private sealed class NullMovementInputSender : IStraightComboInputSender
     {
         public static NullMovementInputSender Instance { get; } = new();
 
         public bool TrySet(MovementKeys desired) => true;
 
+        public bool TryApplyStep(MovementKeys desired, int horizontalMouseDelta) => true;
+
         public void ReleaseAll()
         {
         }
+    }
+
+    private sealed class UnsupportedStraightComboInputSender(IMovementInputSender movementSender)
+        : IStraightComboInputSender
+    {
+        public bool TrySet(MovementKeys desired) => movementSender.TrySet(desired);
+
+        public bool TryApplyStep(MovementKeys desired, int horizontalMouseDelta) => false;
+
+        public void ReleaseAll() => movementSender.ReleaseAll();
     }
 
     private sealed class NullMouseDeltaSource : IMouseDeltaSource

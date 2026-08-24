@@ -16,6 +16,34 @@ public enum BunnyHopOutcome
     Failed,
 }
 
+public enum StraightComboPhase
+{
+    Inactive,
+    WaitingForForwardRelease,
+    Arming,
+    LeftArc,
+    RightArc,
+    RouteAligning,
+    PhysicalSteeringLeft,
+    PhysicalSteeringRight,
+    ResumingAutomatic,
+}
+
+/// <summary>Trạng thái end-to-end của option Auto Combo đọc memory.</summary>
+public enum MemoryFeedbackState
+{
+    Disabled,
+    WaitingForTelemetry,
+    Filtering,
+    Active,
+    LandingSynchronized,
+    SafetyFallback,
+    PhysicalOverride,
+    WaitingForHandoffAnchor,
+    YawOnlyRecovery,
+    StaleHold,
+}
+
 /// <summary>Ảnh chụp trạng thái nhẹ để engine cập nhật giao diện.</summary>
 public sealed record BunnyHopUpdate
 {
@@ -30,6 +58,65 @@ public sealed record BunnyHopUpdate
     public bool IsForwardKeyDown { get; init; }
 
     public MovementKeys MovementKeys { get; init; }
+
+    public BunnyHopStrafeMode StrafeMode { get; init; }
+
+    public StraightComboPhase StraightComboPhase { get; init; }
+
+    public int SyntheticMouseOffsetX { get; init; }
+
+    public long StraightComboCycleCount { get; init; }
+
+    public bool RequiresStraightComboRearm { get; init; }
+
+    public StraightComboControlMode StraightComboControlMode { get; init; }
+
+    /// <summary>Snapshot đã qua lọc và controller adaptive đang điều khiển cả A/D + mouse.</summary>
+    public bool IsMemoryFeedbackActive { get; init; }
+
+    public MemoryFeedbackState MemoryFeedbackState { get; init; }
+
+    /// <summary>Mã trạng thái ngắn của filter để UI/overlay giải thích success hoặc fallback.</summary>
+    public string MemoryFilterStatus { get; init; } = string.Empty;
+
+    /// <summary>Mã quyết định ngắn của gain controller.</summary>
+    public string MemoryControllerStatus { get; init; } = string.Empty;
+
+    /// <summary>Reader có trả về telemetry chuyển động hợp lệ trong snapshot gần nhất.</summary>
+    public bool IsMemoryTelemetryValid { get; init; }
+
+    public double MemoryHorizontalSpeed { get; init; }
+
+    public double MemoryVerticalVelocity { get; init; }
+
+    public double MemoryTelemetryConfidence { get; init; }
+
+    public double MemoryTickConfidence { get; init; }
+
+    /// <summary>Sai số hướng velocity so với route đã khóa, đơn vị độ.</summary>
+    public double MemoryRouteErrorDegrees { get; init; }
+
+    /// <summary>Sai số raw view yaw so với route đã khóa, đơn vị độ.</summary>
+    public double MemoryViewRouteErrorDegrees { get; init; }
+
+    /// <summary>Mouse count controller yêu cầu ở decision gần nhất.</summary>
+    public int MemoryMouseDeltaX { get; init; }
+
+    public bool IsMemoryTickSynchronized { get; init; }
+
+    public bool HasMemoryEnvironmentTelemetry { get; init; }
+
+    public bool HasMemoryTerrainTelemetry { get; init; }
+
+    public bool HasMemoryStaminaTelemetry { get; init; }
+
+    public double? MemoryStamina { get; init; }
+
+    public double? MemoryGroundSlopeDegrees { get; init; }
+
+    public double? MemorySurfaceFriction { get; init; }
+
+    public int? MemoryCommandTick { get; init; }
 
     public VisualLandingState VisualLandingState { get; init; }
 

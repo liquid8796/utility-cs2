@@ -1,0 +1,365 @@
+using System.Diagnostics;
+using CS2Utility.Core.Models;
+
+namespace CS2Utility.Services;
+
+/// <summary>
+/// Snapshot bất biến mà shell/ViewModel gửi sang overlay. Timestamp dùng miền đơn điệu
+/// Stopwatch để overlay có thể báo trạng thái UI đã cũ ngay cả khi engine bị kẹt.
+/// </summary>
+public sealed record BunnyHopOverlayUpdate
+{
+    public bool IsEnabled { get; init; }
+
+    public bool IsRunning { get; init; }
+
+    public bool IsCs2Foreground { get; init; }
+
+    public string ActivationKeyName { get; init; } = string.Empty;
+
+    public double CadenceMilliseconds { get; init; }
+
+    public long JumpCount { get; init; }
+
+    public string ActivityText { get; init; } = string.Empty;
+
+    public bool AutoStrafeEnabled { get; init; }
+
+    public bool AutoComboEnabled { get; init; }
+
+    public StraightComboControlMode AutoComboControlMode { get; init; } =
+        StraightComboControlMode.PredictedTrajectory;
+
+    public string AutoComboProfileName { get; init; } = string.Empty;
+
+    public double AutoComboSensitivity { get; init; } = 1d;
+
+    public bool PhysicalSteeringEnabled { get; init; }
+
+    public bool LandingObservationEnabled { get; init; }
+
+    public bool IsVisualLandingSupported { get; init; } = true;
+
+    public bool IsVisualLandingSignalValid { get; init; }
+
+    public VisualLandingState VisualLandingState { get; init; }
+
+    public double VisualLandingConfidence { get; init; }
+
+    public long AdaptiveJumpCount { get; init; }
+
+    public bool IsMemoryTelemetryValid { get; init; }
+
+    public bool IsMemoryFeedbackActive { get; init; }
+
+    public MemoryFeedbackState MemoryFeedbackState { get; init; }
+
+    public string MemoryFilterStatus { get; init; } = string.Empty;
+
+    public string MemoryControllerStatus { get; init; } = string.Empty;
+
+    public double MemoryHorizontalSpeed { get; init; }
+
+    public double MemoryVerticalVelocity { get; init; }
+
+    public double MemoryTelemetryConfidence { get; init; }
+
+    public double MemoryTickConfidence { get; init; }
+
+    public double MemoryRouteErrorDegrees { get; init; }
+
+    public double MemoryViewRouteErrorDegrees { get; init; }
+
+    public int MemoryMouseDeltaX { get; init; }
+
+    public bool IsMemoryTickSynchronized { get; init; }
+
+    public bool HasMemoryEnvironmentTelemetry { get; init; }
+
+    public bool HasMemoryTerrainTelemetry { get; init; }
+
+    public bool HasMemoryStaminaTelemetry { get; init; }
+
+    public double? MemoryStamina { get; init; }
+
+    public double? MemoryGroundSlopeDegrees { get; init; }
+
+    public double? MemorySurfaceFriction { get; init; }
+
+    public int? MemoryCommandTick { get; init; }
+
+    public long StatusTimestamp { get; init; } = Stopwatch.GetTimestamp();
+}
+
+/// <summary>Model trình bày thuần, tách khỏi Window để test được mapping và freshness.</summary>
+internal sealed record BunnyHopOverlayPresentation(
+    string Heading,
+    string CounterText,
+    string ActivityText,
+    IReadOnlyList<string> ConfigurationLines,
+    bool ShowAutoComboHealth,
+    bool UsesMemoryFeedback,
+    bool IsMemoryHealthy,
+    string MemoryHealthText,
+    string MemoryPipelineText,
+    string MemoryConfidenceTickText,
+    bool ShowMemoryEnvironment,
+    string MemoryEnvironmentText)
+{
+    private static readonly TimeSpan MaximumStatusAge = TimeSpan.FromMilliseconds(750);
+
+    internal static BunnyHopOverlayPresentation Create(
+        BunnyHopOverlayUpdate update,
+        long nowTimestamp)
+    {
+        ArgumentNullException.ThrowIfNull(update);
+
+        var configurations = new List<string>
+        {
+            $"Space · {update.CadenceMilliseconds:0} ms · giữ {update.ActivationKeyName}",
+        };
+
+        if (update.AutoComboEnabled)
+        {
+            var control = update.AutoComboControlMode == StraightComboControlMode.MemoryFeedback
+                ? "Adaptive memory · A/D + mouse"
+                : "Quỹ đạo dự đoán";
+            configurations.Add($"Auto Combo · {control}");
+            configurations.Add($"{update.AutoComboProfileName} · sens {update.AutoComboSensitivity:0.00}");
+
+            if (update.PhysicalSteeringEnabled)
+            {
+                configurations.Add("Rẽ theo chuột vật lý");
+            }
+        }
+        else if (update.AutoStrafeEnabled)
+        {
+            configurations.Add("Auto-strafe theo chuột");
+        }
+
+        if (update.LandingObservationEnabled)
+        {
+            var landingHealth = !update.IsVisualLandingSupported
+                ? "UNSUPPORTED · nhịp cố định"
+                : !update.IsVisualLandingSignalValid
+                    ? "READ WAIT · nhịp cố định"
+                    : update.VisualLandingState == VisualLandingState.ContactLikely
+                        ? $"CONTACT {FormatConfidence(update.VisualLandingConfidence)} · sync {update.AdaptiveJumpCount:N0}"
+                        : $"READ OK · sync {update.AdaptiveJumpCount:N0}";
+            configurations.Add($"Căn nhịp on-ground · {landingHealth}");
+        }
+
+        var age = GetStatusAge(update.StatusTimestamp, nowTimestamp);
+        var statusIsFresh = age <= MaximumStatusAge;
+        var usesMemoryFeedback = update.AutoComboEnabled &&
+                                 update.AutoComboControlMode == StraightComboControlMode.MemoryFeedback;
+
+        string health;
+        string pipeline;
+        string confidenceTick;
+        var healthy = false;
+        if (!usesMemoryFeedback)
+        {
+            health = "READ MEMORY · KHÔNG DÙNG";
+            pipeline = "READ OFF · FILTER — · CTRL LEGACY";
+            confidenceTick = "CONF — · TICK — · cơ chế quỹ đạo dự đoán";
+        }
+        else if (update.MemoryFeedbackState == MemoryFeedbackState.WaitingForHandoffAnchor)
+        {
+            health = "ADAPTIVE MEMORY · WAIT-HANDOFF · NEUTRAL";
+            pipeline = BuildPipelineText(update);
+            confidenceTick = BuildConfidenceTickText(update, age, statusIsFresh);
+        }
+        else if (update.MemoryFeedbackState == MemoryFeedbackState.YawOnlyRecovery)
+        {
+            health = "ADAPTIVE MEMORY · YAW-ONLY · RECENTER";
+            healthy = true;
+            pipeline = BuildPipelineText(update);
+            confidenceTick = BuildConfidenceTickText(update, age, statusIsFresh);
+        }
+        else if (update.MemoryFeedbackState == MemoryFeedbackState.StaleHold)
+        {
+            health = "ADAPTIVE MEMORY · STALE-HOLD · NEUTRAL";
+            pipeline = BuildPipelineText(update);
+            confidenceTick = BuildConfidenceTickText(update, age, statusIsFresh);
+        }
+        else if (!statusIsFresh || !update.IsMemoryTelemetryValid)
+        {
+            health = "READ MEMORY · FALLBACK CƠ CHẾ CŨ";
+            pipeline = BuildPipelineText(update);
+            confidenceTick = BuildConfidenceTickText(update, age, statusIsFresh);
+        }
+        else
+        {
+            (health, healthy) = update.MemoryFeedbackState switch
+            {
+                MemoryFeedbackState.Active =>
+                    ($"ADAPTIVE MEMORY · ACTIVE · {update.MemoryHorizontalSpeed:0} u/s", true),
+                MemoryFeedbackState.LandingSynchronized =>
+                    ($"ADAPTIVE MEMORY · CONTACT SYNC · {update.MemoryHorizontalSpeed:0} u/s", true),
+                MemoryFeedbackState.PhysicalOverride =>
+                    ("ADAPTIVE MEMORY · PHYSICAL OVERRIDE", false),
+                MemoryFeedbackState.Filtering =>
+                    ("ADAPTIVE MEMORY · FILTERING · FALLBACK", false),
+                MemoryFeedbackState.SafetyFallback =>
+                    ("ADAPTIVE MEMORY · SAFETY FALLBACK", false),
+                MemoryFeedbackState.WaitingForTelemetry =>
+                    ("ADAPTIVE MEMORY · WAITING · FALLBACK", false),
+                MemoryFeedbackState.WaitingForHandoffAnchor =>
+                    ("ADAPTIVE MEMORY · WAIT-HANDOFF · NEUTRAL", false),
+                MemoryFeedbackState.YawOnlyRecovery =>
+                    ("ADAPTIVE MEMORY · YAW-ONLY · RECENTER", true),
+                MemoryFeedbackState.StaleHold =>
+                    ("ADAPTIVE MEMORY · STALE-HOLD · NEUTRAL", false),
+                _ when update.IsMemoryFeedbackActive =>
+                    ($"ADAPTIVE MEMORY · ACTIVE · {update.MemoryHorizontalSpeed:0} u/s", true),
+                _ => ("ADAPTIVE MEMORY · TELEMETRY OK · FALLBACK", false),
+            };
+            pipeline = BuildPipelineText(update);
+            confidenceTick = BuildConfidenceTickText(update, age, statusIsFresh);
+        }
+
+        // Keep the telemetry rows structurally stable while the reader is attaching,
+        // warming up, or temporarily stale.  Hiding the rows made READ WAIT look as
+        // though the feature (and its individual signals) had disappeared entirely.
+        var environment = BuildEnvironmentText(update, usesMemoryFeedback, statusIsFresh);
+
+        return new BunnyHopOverlayPresentation(
+            "BUNNY HOP · LIVE",
+            $"{update.JumpCount:N0} NHỊP",
+            update.ActivityText,
+            configurations,
+            update.AutoComboEnabled,
+            usesMemoryFeedback,
+            healthy,
+            health,
+            pipeline,
+            confidenceTick,
+            usesMemoryFeedback,
+            environment);
+    }
+
+    private static string BuildPipelineText(BunnyHopOverlayUpdate update)
+    {
+        var read = update.IsMemoryTelemetryValid ? "READ OK" : "READ WAIT";
+        var filter = NormalizeStatus(
+            update.MemoryFilterStatus,
+            update.MemoryFeedbackState == MemoryFeedbackState.Filtering ? "WARM-UP" : "—");
+        var controllerFallback = update.MemoryFeedbackState switch
+        {
+            MemoryFeedbackState.Active => "ADAPTIVE",
+            MemoryFeedbackState.LandingSynchronized => "CONTACT-SYNC",
+            MemoryFeedbackState.SafetyFallback => "SAFETY-FALLBACK",
+            MemoryFeedbackState.PhysicalOverride => "PHYSICAL",
+            MemoryFeedbackState.WaitingForHandoffAnchor => "WAIT-HANDOFF",
+            MemoryFeedbackState.YawOnlyRecovery => "YAW-ONLY",
+            MemoryFeedbackState.StaleHold => "STALE-HOLD",
+            _ => "LEGACY-FALLBACK",
+        };
+        var controller = NormalizeStatus(update.MemoryControllerStatus, controllerFallback);
+        return $"{read} · FILTER {filter} · CTRL {controller}";
+    }
+
+    private static string BuildConfidenceTickText(
+        BunnyHopOverlayUpdate update,
+        TimeSpan age,
+        bool statusIsFresh)
+    {
+        var hasTelemetrySample = statusIsFresh && update.IsMemoryTelemetryValid;
+        var telemetryConfidence = hasTelemetrySample
+            ? FormatConfidence(update.MemoryTelemetryConfidence)
+            : "—";
+        var tickConfidence = hasTelemetrySample
+            ? FormatConfidence(update.MemoryTickConfidence)
+            : "—";
+        var tickSync = !hasTelemetrySample
+            ? "WAIT"
+            : update.IsMemoryTickSynchronized ? "SYNC" : "UNSYNC";
+        var freshness = statusIsFresh
+            ? $"FRESH {Math.Max(0d, age.TotalMilliseconds):0} ms"
+            : "STATUS STALE";
+        var route = hasTelemetrySample &&
+                    update.IsMemoryFeedbackActive &&
+                    double.IsFinite(update.MemoryRouteErrorDegrees) &&
+                    double.IsFinite(update.MemoryViewRouteErrorDegrees)
+            ? $" · ROUTE {update.MemoryRouteErrorDegrees:+0.0;-0.0;0.0}°" +
+              $" · VIEW {update.MemoryViewRouteErrorDegrees:+0.0;-0.0;0.0}°" +
+              $" · DX {update.MemoryMouseDeltaX:+0;-0;0}"
+            : " · ROUTE — · VIEW — · DX —";
+        return $"CONF {telemetryConfidence} · TICK {tickConfidence} {tickSync} · {freshness}{route}";
+    }
+
+    private static string BuildEnvironmentText(
+        BunnyHopOverlayUpdate update,
+        bool usesMemoryFeedback,
+        bool statusIsFresh)
+    {
+        if (!usesMemoryFeedback)
+        {
+            return string.Empty;
+        }
+
+        var hasTelemetrySample = statusIsFresh && update.IsMemoryTelemetryValid;
+        var hasEnvironment = hasTelemetrySample && update.HasMemoryEnvironmentTelemetry;
+
+        var horizontalSpeed = hasTelemetrySample && double.IsFinite(update.MemoryHorizontalSpeed)
+            ? $"{update.MemoryHorizontalSpeed:0} u/s"
+            : "—";
+        var verticalVelocity = hasEnvironment && double.IsFinite(update.MemoryVerticalVelocity)
+            ? update.MemoryVerticalVelocity.ToString("+0;-0;0")
+            : "—";
+        var stamina = hasEnvironment &&
+                      update.HasMemoryStaminaTelemetry &&
+                      update.MemoryStamina is double staminaValue &&
+                      double.IsFinite(staminaValue)
+            ? staminaValue.ToString("0.0")
+            : "—";
+        var slope = hasEnvironment &&
+                    update.HasMemoryTerrainTelemetry &&
+                    update.MemoryGroundSlopeDegrees is double slopeValue &&
+                    double.IsFinite(slopeValue)
+            ? $"{slopeValue:0.0}°"
+            : "—";
+        var friction = hasEnvironment &&
+                       update.HasMemoryTerrainTelemetry &&
+                       update.MemorySurfaceFriction is double frictionValue &&
+                       double.IsFinite(frictionValue)
+            ? frictionValue.ToString("0.00")
+            : "—";
+        var commandTick = hasTelemetrySample && update.MemoryCommandTick is int commandTickValue
+            ? commandTickValue.ToString()
+            : "—";
+
+        return $"VEL {horizontalSpeed} · VZ {verticalVelocity} · STAM {stamina} · " +
+               $"CONTACT slope {slope} μ {friction} · CMD {commandTick}";
+    }
+
+    private static string NormalizeStatus(string status, string fallback)
+    {
+        if (string.IsNullOrWhiteSpace(status))
+        {
+            return fallback;
+        }
+
+        const int maximumLength = 28;
+        var normalized = status.Trim().ToUpperInvariant();
+        return normalized.Length <= maximumLength
+            ? normalized
+            : string.Concat(normalized.AsSpan(0, maximumLength - 1), "…");
+    }
+
+    private static string FormatConfidence(double confidence) =>
+        double.IsFinite(confidence)
+            ? Math.Clamp(confidence, 0d, 1d).ToString("P0")
+            : "—";
+
+    private static TimeSpan GetStatusAge(long statusTimestamp, long nowTimestamp)
+    {
+        if (statusTimestamp <= 0 || nowTimestamp < statusTimestamp)
+        {
+            return TimeSpan.MaxValue;
+        }
+
+        return Stopwatch.GetElapsedTime(statusTimestamp, nowTimestamp);
+    }
+}

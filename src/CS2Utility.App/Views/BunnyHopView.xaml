@@ -13,7 +13,7 @@
             <StackPanel>
                 <TextBlock Style="{StaticResource H1}" Text="Bunny Hop" />
                 <TextBlock Style="{StaticResource Body}" Margin="0,6,0,0"
-                           Text="Nhịp Space đều, auto-strafe đồng bộ A/D theo hướng chuột và tùy chọn ước lượng tiếp đất bằng hình ảnh. Cơ chế movement bám theo kỹ thuật trong video; kết quả thực tế vẫn phụ thuộc FPS, server và đường chạy." />
+                           Text="Nhịp Space đều, auto-strafe độc lập theo chuột hoặc combo tự phát A/D + chuột. Auto Combo giữ planner quỹ đạo dự đoán làm mặc định và có option adaptive read-memory do người dùng chủ động chọn." />
             </StackPanel>
 
             <!-- ===== ĐIỀU KHIỂN PHIÊN ===== -->
@@ -58,6 +58,9 @@
                             <TextBlock Style="{StaticResource Caption}"
                                        Text="{Binding AdaptiveJumpCount, StringFormat=CĂN NHỊP +{0:N0}}"
                                        HorizontalAlignment="Right" />
+                            <TextBlock Style="{StaticResource Caption}"
+                                       Text="{Binding StraightComboCycleCount, StringFormat=CẶP CHUỘT {0:N0}}"
+                                       HorizontalAlignment="Right" />
                         </StackPanel>
 
                         <!-- Bắt đầu / Dừng đổi chỗ cho nhau -->
@@ -65,6 +68,7 @@
                             <Button Style="{StaticResource AccentButton}"
                                     Height="40" MinWidth="132"
                                     AutomationProperties.Name="Bắt đầu Bunny Hop"
+                                    AutomationProperties.HelpText="Khi bật quỹ đạo tạo đà, hãy nhập đúng sensitivity CS2 và xác nhận game đang dùng m_yaw 0.022 trước khi bắt đầu."
                                     Command="{Binding StartCommand}"
                                     Visibility="{Binding IsIdle, Converter={StaticResource BoolToVisibility}}">
                                 <StackPanel Orientation="Horizontal">
@@ -135,7 +139,17 @@
                                        FontWeight="SemiBold"
                                        Text="✓ Bảo vệ foreground luôn bật" />
                             <TextBlock Style="{StaticResource Caption}" Margin="2,8,0,0"
-                                       Text="Tool tự nhả Space, A và D ngay khi bạn Alt+Tab sang ứng dụng khác." />
+                                       Text="Tool tự nhả Space/A/D và ngừng phát chuột ngay khi bạn Alt+Tab sang ứng dụng khác." />
+                            <CheckBox Style="{StaticResource ToggleSwitch}"
+                                      Margin="0,16,0,0"
+                                      IsChecked="{Binding BunnyHopOverlayEnabled}"
+                                      AutomationProperties.Name="Hiện overlay Bunny Hop trong CS2"
+                                      AutomationProperties.HelpText="Mặc định tắt. Khi phiên Bunny Hop đang chạy và CS2 ở foreground, hiện cấu hình cùng trạng thái Auto Combo trong overlay không nhận focus và click xuyên qua."
+                                      Content="Hiện overlay trạng thái trong CS2" />
+                            <TextBlock Style="{StaticResource Caption}"
+                                       Margin="52,8,0,0"
+                                       TextWrapping="Wrap"
+                                       Text="Mặc định tắt. Overlay chỉ hiện khi phiên đang chạy và CS2 ở foreground; cửa sổ luôn no-activate, click-through và tự ẩn khi Alt+Tab hoặc dừng phiên." />
                         </StackPanel>
                     </Grid>
                 </StackPanel>
@@ -146,7 +160,121 @@
                 <StackPanel>
                     <TextBlock Style="{StaticResource H2}" Text="Movement nâng cao" />
                     <TextBlock Style="{StaticResource Body}" Margin="0,4,0,14"
-                               Text="Hai chế độ độc lập, mặc định tắt. Trạng thái bên dưới được cập nhật trực tiếp trong lúc chạy." />
+                               Text="Auto-strafe độc lập và auto combo loại trừ nhau. Auto Combo có hai cơ chế điều khiển: quỹ đạo dự đoán cũ là mặc định; read memory là lựa chọn thứ hai. Quan sát tiếp đất vẫn là tùy chọn độc lập." />
+
+                    <Border Background="#FF171428"
+                            BorderBrush="#FF5B4B91"
+                            BorderThickness="1"
+                            CornerRadius="10"
+                            Padding="16,14"
+                            Margin="0,0,0,14">
+                        <StackPanel>
+                            <CheckBox Style="{StaticResource ToggleSwitch}"
+                                      AutomationProperties.Name="Bật auto combo đường thẳng bằng Space, A/D và chuột"
+                                      AutomationProperties.HelpText="Cơ chế mặc định tạo cung S dự đoán như trước. Option adaptive read memory dùng velocity XYZ, view yaw, stamina, bề mặt tiếp xúc hiện tại và command tick để điều khiển đồng bộ cả A/D lẫn mouse, rồi tự fallback về cơ chế cũ nếu filter hoặc controller chưa đủ tin cậy. Có thể bật tùy chọn con để tạm điều khiển hướng combo bằng chuột vật lý. Chỉ dùng offline, Practice, private hoặc community server cho phép; Valve official có thể kick movement automation."
+                                      IsChecked="{Binding AutoStraightComboEnabled}"
+                                      IsEnabled="{Binding IsIdle}"
+                                      Content="Auto combo đường thẳng · Space + A/D + chuột" />
+                            <TextBlock Style="{StaticResource Caption}"
+                                       Margin="52,8,0,0"
+                                       TextWrapping="Wrap"
+                                       Text="Lấy đà bằng W rồi thả W. Planner mặc định ghép A/D với các chu kỳ S 512–768 ms và khóa yaw tối đa 48°/s sau khi hiệu chỉnh sensitivity. Cơ chế thứ hai dùng adaptive read-memory để quyết định cả A/D + mouse theo telemetry đã lọc, luôn có fallback an toàn." />
+
+                            <Grid Margin="52,12,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="280" />
+                                    <ColumnDefinition Width="18" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+
+                                <StackPanel>
+                                    <TextBlock Style="{StaticResource Caption}" Text="CƠ CHẾ ĐIỀU KHIỂN" Margin="2,0,0,6" />
+                                    <ComboBox ItemsSource="{Binding StraightComboControlOptions}"
+                                              AutomationProperties.Name="Cơ chế điều khiển Auto Combo"
+                                              AutomationProperties.HelpText="Option 1 là planner quỹ đạo dự đoán cũ và vẫn là mặc định. Option 2 đọc read-only velocity XYZ, view yaw, stamina, surface contact hiện tại và command tick; adaptive controller điều khiển cả A/D + mouse và tự dùng lại option 1 khi telemetry/filter/controller không đạt điều kiện an toàn."
+                                              SelectedItem="{Binding SelectedStraightComboControl}"
+                                              DisplayMemberPath="Name"
+                                              IsEnabled="{Binding CanConfigureStraightComboControl}" />
+                                    <TextBlock Style="{StaticResource Caption}"
+                                               Margin="2,7,0,0"
+                                               TextWrapping="Wrap"
+                                               Text="{Binding SelectedStraightComboControl.Description}" />
+
+                                    <TextBlock Style="{StaticResource Caption}" Text="QUỸ ĐẠO TẠO ĐÀ" Margin="2,16,0,6" />
+                                    <ComboBox ItemsSource="{Binding StraightComboProfileOptions}"
+                                              AutomationProperties.Name="Quỹ đạo tạo đà"
+                                              AutomationProperties.HelpText="Chọn chu kỳ cung S. Profile mặc định mở đầu bằng nửa cung 192 ms để bắt đầu từ tâm; sau đó mỗi phía A hoặc D kéo dài 384 ms. Tất cả profile đều giới hạn yaw 48 độ mỗi giây và phụ thuộc sensitivity đã hiệu chỉnh."
+                                              SelectedItem="{Binding SelectedStraightComboProfile}"
+                                              DisplayMemberPath="Name"
+                                              IsEnabled="{Binding IsIdle}" />
+                                    <TextBlock Style="{StaticResource Caption}"
+                                               Margin="2,7,0,0"
+                                               TextWrapping="Wrap"
+                                               Text="{Binding SelectedStraightComboProfile.Description}" />
+                                    <TextBlock Style="{StaticResource Caption}"
+                                               Margin="2,7,0,0"
+                                               TextWrapping="Wrap"
+                                               Text="Quỹ đạo dự đoán vẫn là fallback và không đổi hành vi cũ. Adaptive read-memory chỉ đọc velocity XYZ, yaw, stamina, contact/surface hiện tại và command tick; không ghi memory. Surface contact là trạng thái ngay dưới player, không phải quét map hoặc dự đoán địa hình phía trước." />
+
+                                    <Grid Margin="2,14,0,2">
+                                        <TextBlock Style="{StaticResource Caption}" Text="SENSITIVITY CS2" />
+                                        <TextBlock HorizontalAlignment="Right"
+                                                   FontFamily="{StaticResource Font.Mono}"
+                                                   FontSize="11.5"
+                                                   FontWeight="SemiBold"
+                                                   Foreground="{StaticResource Brush.Accent}"
+                                                   Text="{Binding StraightComboSensitivity, StringFormat={}{0:0.00}}" />
+                                    </Grid>
+                                    <Slider Style="{StaticResource ValueSlider}"
+                                            Minimum="0.5"
+                                            Maximum="4"
+                                            TickFrequency="0.05"
+                                            IsSnapToTickEnabled="True"
+                                            IsEnabled="{Binding IsIdle}"
+                                            AutomationProperties.Name="Sensitivity CS2 cho quỹ đạo tạo đà"
+                                            AutomationProperties.HelpText="Đặt đúng sensitivity đang dùng trong CS2, từ 0.50 đến 4.00. Hiệu chỉnh này giả định m_yaw bằng 0.022."
+                                            Value="{Binding StraightComboSensitivity, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                                    <TextBlock Margin="2,6,0,0"
+                                               Foreground="{StaticResource Brush.Accent}"
+                                               FontFamily="{StaticResource Font.Mono}"
+                                               FontSize="11.5"
+                                               TextWrapping="Wrap"
+                                               Text="{Binding StraightComboCalibrationStatus}" />
+                                    <CheckBox Style="{StaticResource ToggleSwitch}"
+                                              Margin="0,12,0,0"
+                                              IsChecked="{Binding StraightComboSensitivityConfirmed}"
+                                              IsEnabled="{Binding IsIdle}"
+                                              AutomationProperties.Name="Xác nhận sensitivity CS2 và m_yaw 0.022"
+                                              AutomationProperties.HelpText="Xác nhận sensitivity phía trên khớp CS2 và m_yaw vẫn là 0.022. Khi bật quỹ đạo tạo đà, bạn phải xác nhận trước khi bấm Bắt đầu."
+                                              Content="Đã khớp sensitivity + m_yaw 0.022" />
+                                </StackPanel>
+
+                                <StackPanel Grid.Column="2" VerticalAlignment="Center">
+                                    <TextBlock Style="{StaticResource Caption}" Text="TRẠNG THÁI CHUỘT" />
+                                    <TextBlock Margin="0,7,0,0"
+                                               Foreground="{StaticResource Brush.Accent}"
+                                               FontFamily="{StaticResource Font.Mono}"
+                                               FontSize="12"
+                                               TextWrapping="Wrap"
+                                               AutomationProperties.Name="Trạng thái rẽ auto combo"
+                                               AutomationProperties.LiveSetting="Polite"
+                                               Text="{Binding StraightComboStatus}" />
+
+                                    <CheckBox Style="{StaticResource ToggleSwitch}"
+                                              Margin="0,16,0,0"
+                                              IsChecked="{Binding StraightComboMouseSteeringEnabled}"
+                                              IsEnabled="{Binding CanConfigureStraightComboMouseSteering}"
+                                              AutomationProperties.Name="Cho phép rẽ auto combo theo chuột vật lý"
+                                              AutomationProperties.HelpText="Chỉ dùng khi auto combo đang bật. Lia chuột trái hoặc phải để tool tạm đồng bộ A/D theo hướng đó; dừng lia để quỹ đạo S tự chạy lại. Tùy chọn này không bật auto-strafe độc lập."
+                                              Content="Rẽ theo chuột vật lý khi auto combo" />
+                                    <TextBlock Style="{StaticResource Caption}"
+                                               Margin="52,8,0,0"
+                                               TextWrapping="Wrap"
+                                               Text="{Binding StraightComboMouseSteeringHint}" />
+                                </StackPanel>
+                            </Grid>
+                        </StackPanel>
+                    </Border>
 
                     <Grid>
                         <Grid.ColumnDefinitions>
@@ -164,11 +292,13 @@
                                 <CheckBox Style="{StaticResource ToggleSwitch}"
                                           IsChecked="{Binding AutoStrafeEnabled}"
                                           IsEnabled="{Binding IsIdle}"
+                                          AutomationProperties.Name="Bật auto-strafe độc lập theo chuột"
+                                          AutomationProperties.HelpText="Chế độ bán tự động độc lập với auto combo: lia trái ghép A, lia phải ghép D; tool không tự xoay camera."
                                           Content="Auto-strafe theo chuột" />
                                 <TextBlock Style="{StaticResource Caption}"
                                            Margin="52,8,0,0"
                                            TextWrapping="Wrap"
-                                           Text="Khi đã rời đất, tự bạn thả W. Tool ghép chuột trái + A và chuột phải + D; không tự xoay camera và không gửi W-UP." />
+                                           Text="Chế độ bán tự động: bạn thả W và tự lia chuột. Tool chỉ ghép chuột trái + A, chuột phải + D; không tự xoay camera và không gửi W-UP." />
                                 <TextBlock Margin="52,10,0,0"
                                            Foreground="{StaticResource Brush.Accent}"
                                            FontFamily="{StaticResource Font.Mono}"
@@ -187,11 +317,13 @@
                                 <CheckBox Style="{StaticResource ToggleSwitch}"
                                           IsChecked="{Binding VisualLandingEstimateEnabled}"
                                           IsEnabled="{Binding IsIdle}"
-                                          Content="Ước lượng tiếp đất bằng hình ảnh (thử nghiệm)" />
+                                          AutomationProperties.Name="Bật quan sát tiếp đất qua memory game"
+                                          AutomationProperties.HelpText="Mở tiến trình CS2 với quyền chỉ đọc, lấy cờ on-ground của local player và chỉ hỗ trợ kéo sớm nhịp Space tối đa 4 mili giây. Không inject hoặc ghi memory."
+                                          Content="Quan sát tiếp đất qua memory game (thử nghiệm)" />
                                 <TextBlock Style="{StaticResource Caption}"
                                            Margin="52,8,0,0"
                                            TextWrapping="Wrap"
-                                           Text="Hỗ trợ căn chuỗi bhop trên bề mặt thay đổi bằng cách kéo sớm tối đa 4 ms. Không nhận biết map, độ cao hay va chạm chính xác; tín hiệu yếu luôn dùng lại nhịp cố định." />
+                                           Text="Đọc cờ on-ground của local player để nhận cạnh airborne → grounded và kéo sớm tối đa 4 ms. Tín hiệu surface contact chỉ mô tả mặt tiếp xúc hiện tại, không quét map hay dự đoán địa hình phía trước; attach, signature hoặc read lỗi luôn dùng lại nhịp cố định." />
                                 <TextBlock Margin="52,10,0,0"
                                            Foreground="{StaticResource Brush.Warning}"
                                            FontFamily="{StaticResource Font.Mono}"
@@ -215,7 +347,7 @@
                     <StackPanel>
                         <TextBlock Style="{StaticResource H2}" Text="Cách dùng" />
                         <TextBlock Style="{StaticResource Body}" Margin="0,7,0,0"
-                                   Text="1. Bảo đảm Jump bind với Space rồi chọn các chế độ cần dùng.&#x0a;2. Bấm Bắt đầu và giữ phím kích hoạt trong lúc di chuyển.&#x0a;3. Với auto-strafe: lấy đà bằng W, thả W sau khi rời đất rồi đưa chuột trái/phải theo vòng cung mong muốn." />
+                                   Text="1. Bảo đảm Jump bind với Space; nếu dùng quỹ đạo tạo đà, nhập đúng sensitivity và xác nhận m_yaw 0.022.&#x0a;2. Bấm Bắt đầu, lấy đà bằng W và giữ phím kích hoạt.&#x0a;3. Thả W để strafe bắt đầu. Với combo mặc định, giữ chuột ổn định; nếu đã bật rẽ theo chuột, lia trái/phải để điều khiển hướng rồi dừng lia cho cung S tự nối lại." />
                     </StackPanel>
                 </Border>
 
@@ -234,8 +366,16 @@
                                        Margin="0,0,9,0" />
                             <TextBlock Style="{StaticResource H2}" Text="Dùng có trách nhiệm" />
                         </StackPanel>
-                        <TextBlock Style="{StaticResource Body}" Margin="0,7,0,0"
-                                   Text="Chỉ dùng để luyện tập, offline hoặc trên community server cho phép. Tự động hóa input có thể vi phạm luật server, điều khoản giải đấu hoặc điều khoản nền tảng; bạn phải kiểm tra và tự chịu trách nhiệm trước khi bật." />
+                        <TextBlock Margin="0,7,0,0"
+                                   Foreground="{StaticResource Brush.Warning}"
+                                   FontSize="12.5"
+                                   FontWeight="SemiBold"
+                                   TextWrapping="Wrap"
+                                   Text="Chỉ dùng OFFLINE / PRACTICE / PRIVATE / COMMUNITY SERVER CÓ CHO PHÉP. Server chính thức của Valve có thể kick vì movement automation; không dùng trong matchmaking chính thức." />
+                        <TextBlock Style="{StaticResource Caption}"
+                                   Margin="0,7,0,0"
+                                   TextWrapping="Wrap"
+                                   Text="Bạn phải kiểm tra luật server, điều khoản giải đấu và điều khoản nền tảng trước khi bật." />
                     </StackPanel>
                 </Border>
             </Grid>
@@ -247,17 +387,23 @@
                     BorderThickness="1"
                     CornerRadius="10"
                     Padding="14,11">
-                <StackPanel Orientation="Horizontal">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
                     <TextBlock Text="&#xE73E;"
                                FontFamily="{StaticResource Font.Icons}"
                                FontSize="14"
                                Foreground="{StaticResource Brush.Success}"
                                Margin="0,1,10,0" />
-                    <TextBlock Style="{StaticResource Caption}">
+                    <TextBlock Grid.Column="1"
+                               Style="{StaticResource Caption}"
+                               TextWrapping="Wrap">
                         <Run Text="Minh bạch kỹ thuật: " Foreground="{StaticResource Brush.Text}" FontWeight="SemiBold" />
-                        <Run Text="không inject DLL, không đọc/ghi bộ nhớ và không sửa file game; tool dùng Raw Input, mô phỏng Space/A/D bằng SendInput và chỉ giữ vài khung luma thu nhỏ trong RAM khi bật thích ứng hình ảnh." />
+                        <Run Text="không inject DLL, không ghi memory và không sửa file game; tool dùng Raw Input khi bám chuột vật lý, mô phỏng scan code Space/A/D cùng relative mouse MOVE bằng SendInput. Khi bật quan sát tiếp đất hoặc chọn Auto Combo số 2, tool mở handle read-only tới cs2.exe và đọc local-player pointer, on-ground, velocity XYZ, yaw cùng các capability stamina/contact surface/command tick nếu có; lỗi luôn fallback về nhịp/quỹ đạo cũ." />
                     </TextBlock>
-                </StackPanel>
+                </Grid>
             </Border>
 
             <Border Style="{StaticResource StatusBanner}">

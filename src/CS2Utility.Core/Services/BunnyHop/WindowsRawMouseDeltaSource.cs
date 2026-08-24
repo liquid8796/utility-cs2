@@ -307,7 +307,8 @@ public sealed class WindowsRawMouseDeltaSource : IMouseDeltaSource
             input.Data.Mouse.Flags,
             input.Data.Mouse.LastX,
             input.Data.Mouse.LastY,
-            input.Header.Device);
+            input.Header.Device,
+            input.Data.Mouse.ExtraInformation);
 
         if (RawMousePacketDecoder.TryGetRelativeDelta(packet, out var x, out var y))
         {
@@ -603,7 +604,8 @@ internal readonly record struct RawMousePacket(
     ushort Flags,
     int DeltaX,
     int DeltaY,
-    IntPtr Device);
+    IntPtr Device,
+    uint ExtraInformation = 0);
 
 internal static class RawMousePacketDecoder
 {
@@ -617,6 +619,8 @@ internal static class RawMousePacketDecoder
 
         if (packet.Type != RimTypeMouse ||
             (packet.Flags & MouseMoveAbsolute) != 0 ||
+            packet.Device == IntPtr.Zero ||
+            packet.ExtraInformation == WindowsJumpInputSender.SyntheticMouseExtraInformation ||
             (packet.DeltaX == 0 && packet.DeltaY == 0))
         {
             return false;
@@ -635,6 +639,7 @@ internal sealed class RawMouseDeltaAccumulator
     private long _y;
     private long _sampleCount;
     private long _lastTimestamp;
+    private long _latestSignedX;
 
     internal void Add(int x, int y, long timestamp)
     {
@@ -644,6 +649,12 @@ internal sealed class RawMouseDeltaAccumulator
             _y += y;
             _sampleCount++;
             _lastTimestamp = timestamp;
+            if (x != 0)
+            {
+                _latestSignedX = _latestSignedX != 0 && Math.Sign(_latestSignedX) == Math.Sign(x)
+                    ? SaturatingAdd(_latestSignedX, x)
+                    : x;
+            }
         }
     }
 
@@ -651,11 +662,17 @@ internal sealed class RawMouseDeltaAccumulator
     {
         lock (_gate)
         {
-            var snapshot = new MouseDelta(_x, _y, _sampleCount, _lastTimestamp);
+            var snapshot = new MouseDelta(
+                _x,
+                _y,
+                _sampleCount,
+                _lastTimestamp,
+                _latestSignedX);
             _x = 0;
             _y = 0;
             _sampleCount = 0;
             _lastTimestamp = 0;
+            _latestSignedX = 0;
             return snapshot;
         }
     }
@@ -668,6 +685,22 @@ internal sealed class RawMouseDeltaAccumulator
             _y = 0;
             _sampleCount = 0;
             _lastTimestamp = 0;
+            _latestSignedX = 0;
         }
+    }
+
+    private static long SaturatingAdd(long current, int delta)
+    {
+        if (delta > 0 && current > long.MaxValue - delta)
+        {
+            return long.MaxValue;
+        }
+
+        if (delta < 0 && current < long.MinValue - delta)
+        {
+            return long.MinValue;
+        }
+
+        return current + delta;
     }
 }

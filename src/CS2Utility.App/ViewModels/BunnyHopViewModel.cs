@@ -1,7 +1,9 @@
+using System.Diagnostics;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using CS2Utility.Core.Abstractions;
 using CS2Utility.Core.Models;
+using CS2Utility.Services;
 
 namespace CS2Utility.ViewModels;
 
@@ -13,6 +15,35 @@ public sealed record BunnyHopCadenceOption(TimeSpan Interval, string Name, strin
 
 /// <summary>Một phím giữ để kích hoạt bunny hop.</summary>
 public sealed record BunnyHopActivationOption(BunnyHopActivationKey Key, string Name, string Description)
+{
+    public override string ToString() => Name;
+}
+
+public enum StraightComboTrajectoryKind
+{
+    Tight,
+    Momentum,
+    Smooth,
+}
+
+/// <summary>Quỹ đạo tạo đà thử nghiệm, hiệu chỉnh theo sensitivity CS2.</summary>
+public sealed record StraightComboMouseProfile(
+    StraightComboTrajectoryKind Kind,
+    TimeSpan DirectionHold,
+    TimeSpan StepInterval,
+    int MaximumStep,
+    double MaximumYawDegreesPerSecond,
+    string Name,
+    string Description)
+{
+    public override string ToString() => Name;
+}
+
+/// <summary>Một cơ chế điều khiển chuột có thể chọn cho Auto Combo.</summary>
+public sealed record StraightComboControlOption(
+    StraightComboControlMode Mode,
+    string Name,
+    string Description)
 {
     public override string ToString() => Name;
 }
@@ -38,7 +69,36 @@ public partial class BunnyHopViewModel : ObservableObject
         new(BunnyHopActivationKey.Mouse5, "Mouse 5", "Giữ nút hông chuột số 2."),
     ];
 
+    private static readonly IReadOnlyList<StraightComboMouseProfile> StraightComboProfiles =
+    [
+        new(StraightComboTrajectoryKind.Tight,
+            TimeSpan.FromMilliseconds(256), TimeSpan.FromMilliseconds(4), 64, 48d,
+            "Kiểm soát · chu kỳ S 512 ms",
+            "Mở đầu bằng nửa cung 128 ms để giữ tâm; sau đó mỗi phía A/D kéo dài 256 ms, yaw tối đa 48°/s."),
+        new(StraightComboTrajectoryKind.Momentum,
+            TimeSpan.FromMilliseconds(320), TimeSpan.FromMilliseconds(4), 64, 48d,
+            "Cân bằng · chu kỳ S 640 ms",
+            "Mở đầu bằng nửa cung 160 ms; nhịp ổn định giữ mỗi phía 320 ms và phản hồi sớm hơn."),
+        new(StraightComboTrajectoryKind.Smooth,
+            TimeSpan.FromMilliseconds(384), TimeSpan.FromMilliseconds(4), 64, 48d,
+            "Lướt xa · chu kỳ S 768 ms",
+            "Mặc định: mở đầu nửa cung 192 ms để giữ tâm; sau đó mỗi phía kéo dài 384 ms theo nhịp bay."),
+    ];
+
+    private static readonly IReadOnlyList<StraightComboControlOption> StraightComboControls =
+    [
+        new(
+            StraightComboControlMode.PredictedTrajectory,
+            "1 · Cơ chế cũ · quỹ đạo dự đoán (mặc định)",
+            "Giữ nguyên planner open-loop hiện tại; không cần đọc velocity hoặc view yaw."),
+        new(
+            StraightComboControlMode.MemoryFeedback,
+            "2 · Adaptive read memory · A/D + mouse",
+            "Đọc read-only velocity XYZ, view yaw, stamina, bề mặt tiếp xúc hiện tại và command tick để adaptive controller đồng bộ cả A/D lẫn mouse; tự fallback về cơ chế cũ khi filter/controller chưa đủ tin cậy."),
+    ];
+
     private readonly IBunnyHopEngine _engine;
+    private readonly IBunnyHopOverlayService _overlayService;
     private readonly IProgress<BunnyHopUpdate> _progress;
 
     private CancellationTokenSource? _cancellation;
@@ -57,16 +117,46 @@ public partial class BunnyHopViewModel : ObservableObject
     private bool _autoStrafeEnabled;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(PhaseDetail), nameof(StraightComboStatus), nameof(StraightComboMouseSteeringHint), nameof(CanConfigureStraightComboMouseSteering), nameof(CanConfigureStraightComboControl))]
+    [NotifyCanExecuteChangedFor(nameof(StartCommand))]
+    private bool _autoStraightComboEnabled;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(PhaseDetail), nameof(StraightComboStatus), nameof(StraightComboMouseSteeringHint))]
+    private bool _straightComboMouseSteeringEnabled;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(PhaseDetail), nameof(StraightComboStatus), nameof(StraightComboCalibrationStatus))]
+    private StraightComboMouseProfile _selectedStraightComboProfile = StraightComboProfiles.Single(
+        static profile => profile.Kind == StraightComboTrajectoryKind.Smooth);
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(PhaseDetail), nameof(StraightComboStatus))]
+    private StraightComboControlOption _selectedStraightComboControl = StraightComboControls[0];
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(StraightComboCalibrationStatus))]
+    private double _straightComboSensitivity = 1d;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(StraightComboCalibrationStatus))]
+    [NotifyCanExecuteChangedFor(nameof(StartCommand))]
+    private bool _straightComboSensitivityConfirmed;
+
+    [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(PhaseDetail), nameof(VisualLandingStatus))]
     private bool _visualLandingEstimateEnabled;
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(IsIdle), nameof(PhaseText), nameof(PhaseDetail))]
+    private bool _bunnyHopOverlayEnabled;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(IsIdle), nameof(PhaseText), nameof(PhaseDetail), nameof(CanConfigureStraightComboMouseSteering), nameof(CanConfigureStraightComboControl))]
     [NotifyCanExecuteChangedFor(nameof(StartCommand), nameof(StopCommand))]
     private bool _isRunning;
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(PhaseText), nameof(PhaseDetail), nameof(AutoStrafeStatus), nameof(VisualLandingStatus))]
+    [NotifyPropertyChangedFor(nameof(PhaseText), nameof(PhaseDetail), nameof(AutoStrafeStatus), nameof(StraightComboStatus), nameof(VisualLandingStatus))]
     private BunnyHopPhase? _phase;
 
     [ObservableProperty]
@@ -77,16 +167,98 @@ public partial class BunnyHopViewModel : ObservableObject
     private bool _isActivationKeyDown;
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(PhaseDetail))]
+    [NotifyPropertyChangedFor(nameof(PhaseDetail), nameof(StraightComboStatus))]
     private bool _isCs2Foreground;
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(AutoStrafeStatus), nameof(PhaseDetail))]
+    [NotifyPropertyChangedFor(nameof(AutoStrafeStatus), nameof(StraightComboStatus), nameof(PhaseDetail))]
     private bool _isForwardKeyDown;
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(AutoStrafeStatus))]
+    [NotifyPropertyChangedFor(nameof(AutoStrafeStatus), nameof(StraightComboStatus))]
     private MovementKeys _movementKeys;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(StraightComboStatus))]
+    private StraightComboPhase _straightComboPhase;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(StraightComboStatus))]
+    private int _syntheticMouseOffsetX;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(StraightComboStatus))]
+    private long _straightComboCycleCount;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(StraightComboStatus), nameof(PhaseDetail))]
+    private bool _requiresStraightComboRearm;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(StraightComboStatus), nameof(PhaseDetail))]
+    private bool _isMemoryFeedbackActive;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(StraightComboStatus))]
+    private MemoryFeedbackState _memoryFeedbackState;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(StraightComboStatus))]
+    private string _memoryFilterStatus = string.Empty;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(StraightComboStatus))]
+    private string _memoryControllerStatus = string.Empty;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(StraightComboStatus))]
+    private bool _isMemoryTelemetryValid;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(StraightComboStatus))]
+    private double _memoryHorizontalSpeed;
+
+    [ObservableProperty]
+    private double _memoryVerticalVelocity;
+
+    [ObservableProperty]
+    private double _memoryTelemetryConfidence;
+
+    [ObservableProperty]
+    private double _memoryTickConfidence;
+
+    [ObservableProperty]
+    private double _memoryRouteErrorDegrees;
+
+    [ObservableProperty]
+    private double _memoryViewRouteErrorDegrees;
+
+    [ObservableProperty]
+    private int _memoryMouseDeltaX;
+
+    [ObservableProperty]
+    private bool _isMemoryTickSynchronized;
+
+    [ObservableProperty]
+    private bool _hasMemoryEnvironmentTelemetry;
+
+    [ObservableProperty]
+    private bool _hasMemoryTerrainTelemetry;
+
+    [ObservableProperty]
+    private bool _hasMemoryStaminaTelemetry;
+
+    [ObservableProperty]
+    private double? _memoryStamina;
+
+    [ObservableProperty]
+    private double? _memoryGroundSlopeDegrees;
+
+    [ObservableProperty]
+    private double? _memorySurfaceFriction;
+
+    [ObservableProperty]
+    private int? _memoryCommandTick;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(VisualLandingStatus))]
@@ -114,8 +286,14 @@ public partial class BunnyHopViewModel : ObservableObject
     private bool _lastOperationSucceeded = true;
 
     public BunnyHopViewModel(IBunnyHopEngine engine)
+        : this(engine, NullBunnyHopOverlayService.Instance)
     {
-        _engine = engine;
+    }
+
+    public BunnyHopViewModel(IBunnyHopEngine engine, IBunnyHopOverlayService overlayService)
+    {
+        _engine = engine ?? throw new ArgumentNullException(nameof(engine));
+        _overlayService = overlayService ?? throw new ArgumentNullException(nameof(overlayService));
 
         // DI khởi tạo ViewModel trên UI thread, nên Progress<T> sẽ marshal cập nhật
         // từ vòng lặp nền về đúng dispatcher trước khi thay đổi property bind lên WPF.
@@ -126,7 +304,25 @@ public partial class BunnyHopViewModel : ObservableObject
 
     public IReadOnlyList<BunnyHopActivationOption> ActivationKeyOptions => ActivationKeys;
 
+    public IReadOnlyList<StraightComboMouseProfile> StraightComboProfileOptions => StraightComboProfiles;
+
+    public IReadOnlyList<StraightComboControlOption> StraightComboControlOptions => StraightComboControls;
+
+    public string StraightComboCalibrationStatus =>
+        $"sens {StraightComboSensitivity:0.00} · m_yaw 0.022 · yaw ≤ {SelectedStraightComboProfile.MaximumYawDegreesPerSecond:0}°/s · mô hình 64 Hz · " +
+        (StraightComboSensitivityConfirmed ? "ĐÃ XÁC NHẬN" : "CHƯA XÁC NHẬN");
+
     public bool IsIdle => !IsRunning;
+
+    public bool CanConfigureStraightComboMouseSteering => IsIdle && AutoStraightComboEnabled;
+
+    public bool CanConfigureStraightComboControl => IsIdle && AutoStraightComboEnabled;
+
+    public string StraightComboMouseSteeringHint => !AutoStraightComboEnabled
+        ? "Bật auto combo để dùng chế độ rẽ theo chuột vật lý."
+        : StraightComboMouseSteeringEnabled
+            ? "Lia chuột trái/phải để tạm ưu tiên A/D; khi dừng lia, tool nhả A/D, chờ nhịp neutral rồi nối lại cung S quanh hướng hiện tại mà không kéo ngược camera."
+            : "Giữ chuột ổn định để planner tự chạy cung S đường thẳng.";
 
     public string AutoStrafeStatus => !AutoStrafeEnabled
         ? "Đang tắt"
@@ -143,17 +339,93 @@ public partial class BunnyHopViewModel : ObservableObject
                         _ => "Chờ bạn xoay chuột",
                     };
 
+    public string StraightComboStatus
+    {
+        get
+        {
+            var status = !AutoStraightComboEnabled
+                ? "Đang tắt"
+                : !IsCs2Foreground && Phase is BunnyHopPhase.WaitingForGame or BunnyHopPhase.Paused
+                    ? "CHỜ CS2 Ở FOREGROUND"
+                    : RequiresStraightComboRearm
+                        ? "NHẢ RỒI GIỮ LẠI PHÍM KÍCH HOẠT"
+                        : Phase is BunnyHopPhase.WaitingForGame or BunnyHopPhase.Paused
+                            ? "ĐANG TẠM DỪNG"
+                            : Phase != BunnyHopPhase.Active
+                                ? "CHỜ BẠN GIỮ PHÍM KÍCH HOẠT"
+                                : IsForwardKeyDown
+                                    ? "CHỜ THẢ W · CHỈ ĐANG PHÁT SPACE"
+                                    : StraightComboPhase switch
+                                    {
+                                        StraightComboPhase.PhysicalSteeringLeft => "BẠN ĐANG RẼ TRÁI · A THEO CHUỘT",
+                                        StraightComboPhase.PhysicalSteeringRight => "BẠN ĐANG RẼ PHẢI · D THEO CHUỘT",
+                                        StraightComboPhase.ResumingAutomatic => "ĐANG NỐI LẠI QUỸ ĐẠO",
+                                        StraightComboPhase.RouteAligning =>
+                                            $"CĂN ROUTE · VIEW {MemoryViewRouteErrorDegrees:+0.0;-0.0;0.0}° · " +
+                                            $"DX {MemoryMouseDeltaX:+0;-0;0}",
+                                        StraightComboPhase.LeftArc when SelectedStraightComboControl.Mode ==
+                                            StraightComboControlMode.MemoryFeedback =>
+                                            $"ADAPTIVE A · ROUTE {MemoryRouteErrorDegrees:+0.0;-0.0;0.0}° · " +
+                                            $"VIEW {MemoryViewRouteErrorDegrees:+0.0;-0.0;0.0}° · " +
+                                            $"DX {MemoryMouseDeltaX:+0;-0;0}",
+                                        StraightComboPhase.RightArc when SelectedStraightComboControl.Mode ==
+                                            StraightComboControlMode.MemoryFeedback =>
+                                            $"ADAPTIVE D · ROUTE {MemoryRouteErrorDegrees:+0.0;-0.0;0.0}° · " +
+                                            $"VIEW {MemoryViewRouteErrorDegrees:+0.0;-0.0;0.0}° · " +
+                                            $"DX {MemoryMouseDeltaX:+0;-0;0}",
+                                        StraightComboPhase.LeftArc => $"VÒNG TRÁI · A + CHUỘT ← · X {SyntheticMouseOffsetX:+0;-0;0}",
+                                        StraightComboPhase.RightArc => $"VÒNG PHẢI · D + CHUỘT → · X {SyntheticMouseOffsetX:+0;-0;0}",
+                                        StraightComboPhase.Arming => "ĐANG CĂN TÂM QUỸ ĐẠO",
+                                        _ => $"SẴN SÀNG · {StraightComboCycleCount:N0} CẶP QUÉT",
+                                    };
+
+            if (SelectedStraightComboControl.Mode != StraightComboControlMode.MemoryFeedback ||
+                Phase != BunnyHopPhase.Active ||
+                IsForwardKeyDown ||
+                StraightComboPhase is StraightComboPhase.PhysicalSteeringLeft or StraightComboPhase.PhysicalSteeringRight)
+            {
+                return status;
+            }
+
+            var memory = MemoryFeedbackState switch
+            {
+                MemoryFeedbackState.Active => $"ADAPTIVE MEMORY · ACTIVE · {MemoryHorizontalSpeed:0} u/s",
+                MemoryFeedbackState.LandingSynchronized =>
+                    $"ADAPTIVE MEMORY · CONTACT SYNC · {MemoryHorizontalSpeed:0} u/s",
+                MemoryFeedbackState.Filtering =>
+                    $"ADAPTIVE MEMORY · FILTER {DisplayPipelineStatus(MemoryFilterStatus)} · FALLBACK CƠ CHẾ CŨ",
+                MemoryFeedbackState.SafetyFallback =>
+                    $"ADAPTIVE MEMORY · SAFETY {DisplayPipelineStatus(MemoryControllerStatus)} · FALLBACK CƠ CHẾ CŨ",
+                MemoryFeedbackState.PhysicalOverride => "ADAPTIVE MEMORY · ƯU TIÊN CHUỘT VẬT LÝ",
+                MemoryFeedbackState.WaitingForHandoffAnchor =>
+                    "ADAPTIVE MEMORY · CHỜ MẪU SAU CÚ RẼ · GIỮ NEUTRAL",
+                MemoryFeedbackState.YawOnlyRecovery =>
+                    "ADAPTIVE MEMORY · YAW-ONLY · ĐANG ĐÓNG CAMERA VỀ ROUTE",
+                MemoryFeedbackState.StaleHold =>
+                    "ADAPTIVE MEMORY · MẪU CŨ · GIỮ NEUTRAL",
+                MemoryFeedbackState.WaitingForTelemetry => "ADAPTIVE MEMORY · CHỜ TELEMETRY · FALLBACK CƠ CHẾ CŨ",
+                _ => IsMemoryTelemetryValid
+                    ? "ADAPTIVE MEMORY · CHƯA ĐỦ ĐIỀU KIỆN · FALLBACK CƠ CHẾ CŨ"
+                    : "ADAPTIVE MEMORY · CHƯA HỢP LỆ · FALLBACK CƠ CHẾ CŨ",
+            };
+            return $"{memory} · {status}";
+        }
+    }
+
+    private static string DisplayPipelineStatus(string status) =>
+        string.IsNullOrWhiteSpace(status) ? "ĐANG KHỞI TẠO" : status.Trim().ToUpperInvariant();
+
     public string VisualLandingStatus => !VisualLandingEstimateEnabled
         ? "Đang tắt"
         : !IsVisualLandingSupported
-            ? "Thiết bị không hỗ trợ · nhịp cố định"
+            ? "Môi trường không hỗ trợ đọc memory · nhịp cố định"
             : Phase != BunnyHopPhase.Active
                 ? "Chờ bạn giữ phím kích hoạt"
                 : !IsVisualLandingSignalValid
-                    ? "Tín hiệu không chắc · nhịp cố định"
+                    ? "Chưa đọc được trạng thái game · nhịp cố định"
                     : VisualLandingState == VisualLandingState.ContactLikely
-                        ? $"Tín hiệu tiếp đất · điểm heuristic {VisualConfidence:P0}"
-                        : "Đang ước lượng · có fallback";
+                        ? $"Đã đọc cạnh tiếp đất · tin cậy {VisualConfidence:P0}"
+                        : "Đang đọc trạng thái on-ground · có fallback";
 
     public string PhaseText => Phase switch
     {
@@ -171,46 +443,106 @@ public partial class BunnyHopViewModel : ObservableObject
         BunnyHopPhase.Active => ActivePhaseDetail(),
         BunnyHopPhase.WaitingForGame => "Đưa cửa sổ CS2 lên foreground để tool sẵn sàng.",
         BunnyHopPhase.Ready when !IsActivationKeyDown => $"Giữ {SelectedActivationKey.Name} để bắt đầu nhảy.",
-        BunnyHopPhase.Paused => "CS2 không ở foreground — nhịp nhảy đã tự dừng.",
-        BunnyHopPhase.Failed => "Không thể khởi tạo input hoặc mô phỏng Space/A/D.",
+        BunnyHopPhase.Paused when !IsCs2Foreground =>
+            "Đưa cửa sổ CS2 lên foreground; mọi input mô phỏng vẫn đang dừng.",
+        BunnyHopPhase.Paused when RequiresStraightComboRearm =>
+            $"Đã khóa auto-mouse sau khi mất focus; nhả rồi giữ lại {SelectedActivationKey.Name} để chạy tiếp.",
+        BunnyHopPhase.Paused => "Phiên đang tạm dừng an toàn.",
+        BunnyHopPhase.Failed => "Không thể khởi tạo hoặc mô phỏng Space/A/D/chuột.",
         BunnyHopPhase.Stopped => "Bạn có thể thay đổi cấu hình và bắt đầu phiên mới.",
         _ => $"Mở CS2, bấm Bắt đầu rồi giữ {SelectedActivationKey.Name} khi cần nhảy.",
     };
 
     private string ActivePhaseDetail()
     {
-        var extras = AutoStrafeEnabled && VisualLandingEstimateEnabled
-            ? " · auto-strafe + hình ảnh"
-            : AutoStrafeEnabled
-                ? " · auto-strafe"
-                : VisualLandingEstimateEnabled
-                    ? " · thích ứng hình ảnh"
-                    : string.Empty;
+        var usesAnyMemory = VisualLandingEstimateEnabled ||
+                            (AutoStraightComboEnabled &&
+                             SelectedStraightComboControl.Mode == StraightComboControlMode.MemoryFeedback);
+        var extras = (AutoStraightComboEnabled, StraightComboMouseSteeringEnabled, AutoStrafeEnabled, usesAnyMemory) switch
+        {
+            (true, true, _, true) => " · combo + rẽ theo chuột + memory",
+            (true, true, _, false) => " · combo + rẽ theo chuột",
+            (true, _, _, true) => " · combo thẳng + memory",
+            (true, _, _, false) => " · combo thẳng tự động",
+            (_, _, true, true) => " · auto-strafe + memory",
+            (_, _, true, false) => " · auto-strafe",
+            (_, _, _, true) => " · thích ứng memory",
+            _ => string.Empty,
+        };
         return $"Đang giữ {SelectedActivationKey.Name} · nhịp {SelectedCadence.Interval.TotalMilliseconds:0} ms{extras}";
     }
 
-    private bool CanStart => !IsRunning;
+    private bool CanStart => !IsRunning &&
+                             (!AutoStraightComboEnabled || StraightComboSensitivityConfirmed);
+
+    partial void OnAutoStrafeEnabledChanged(bool value)
+    {
+        if (value && AutoStraightComboEnabled)
+        {
+            AutoStraightComboEnabled = false;
+        }
+    }
+
+    partial void OnAutoStraightComboEnabledChanged(bool value)
+    {
+        if (value && AutoStrafeEnabled)
+        {
+            AutoStrafeEnabled = false;
+        }
+    }
+
+    partial void OnStraightComboSensitivityChanging(double value)
+    {
+        if (!double.IsFinite(value) || value is < 0.5d or > 4d)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(StraightComboSensitivity),
+                value,
+                "Sensitivity CS2 phải nằm trong khoảng 0.5–4.0.");
+        }
+    }
+
+    partial void OnStraightComboSensitivityChanged(double value)
+    {
+        StraightComboSensitivityConfirmed = false;
+    }
+
+    partial void OnBunnyHopOverlayEnabledChanged(bool value) => PublishOverlay();
+
+    partial void OnIsRunningChanged(bool value) => PublishOverlay();
 
     /// <summary>Dừng phiên đang chạy khi cửa sổ ứng dụng chuẩn bị đóng.</summary>
     public async Task ShutdownAsync()
     {
-        if (_session is not { } session)
+        try
         {
-            return;
-        }
+            if (_session is not { } session)
+            {
+                return;
+            }
 
-        if (_cancellation is { } cancellation)
+            if (_cancellation is { } cancellation)
+            {
+                await cancellation.CancelAsync().ConfigureAwait(true);
+            }
+
+            // Không giữ cửa sổ vô thời hạn nếu vòng lặp input đang kẹt lúc thoát app.
+            await Task.WhenAny(session, Task.Delay(ShutdownGrace)).ConfigureAwait(true);
+        }
+        finally
         {
-            await cancellation.CancelAsync().ConfigureAwait(true);
+            TryHideOverlay();
         }
-
-        // Không giữ cửa sổ vô thời hạn nếu vòng lặp input đang kẹt lúc thoát app.
-        await Task.WhenAny(session, Task.Delay(ShutdownGrace)).ConfigureAwait(true);
     }
 
     [RelayCommand(CanExecute = nameof(CanStart))]
     private async Task StartAsync()
     {
+        if (!CanStart)
+        {
+            return;
+        }
+
         var options = new BunnyHopOptions
         {
             ActivationKey = SelectedActivationKey.Key,
@@ -218,9 +550,23 @@ public partial class BunnyHopViewModel : ObservableObject
             PollInterval = TimeSpan.FromMilliseconds(2),
             RequireCs2Foreground = true,
             ProgressInterval = TimeSpan.FromMilliseconds(250),
-            AutoStrafeEnabled = AutoStrafeEnabled,
+            StrafeMode = AutoStraightComboEnabled
+                ? BunnyHopStrafeMode.AutomaticStraightLine
+                : AutoStrafeEnabled
+                    ? BunnyHopStrafeMode.FollowPhysicalMouse
+                    : BunnyHopStrafeMode.Off,
+            StraightComboMouseSteeringEnabled = AutoStraightComboEnabled && StraightComboMouseSteeringEnabled,
+            StraightComboControlMode = AutoStraightComboEnabled
+                ? SelectedStraightComboControl.Mode
+                : StraightComboControlMode.PredictedTrajectory,
             StrafeDeadZone = 1,
             StrafeReleaseDelay = TimeSpan.FromMilliseconds(30),
+            StraightComboSensitivity = StraightComboSensitivity,
+            StraightComboDirectionHold = SelectedStraightComboProfile.DirectionHold,
+            StraightComboMouseStepInterval = SelectedStraightComboProfile.StepInterval,
+            StraightComboMaximumMouseStep = SelectedStraightComboProfile.MaximumStep,
+            StraightComboMaximumYawDegreesPerSecond = SelectedStraightComboProfile.MaximumYawDegreesPerSecond,
+            StraightComboResumeDelay = TimeSpan.FromMilliseconds(16),
             UseVisualLandingEstimate = VisualLandingEstimateEnabled,
         };
 
@@ -230,6 +576,30 @@ public partial class BunnyHopViewModel : ObservableObject
         IsCs2Foreground = false;
         IsForwardKeyDown = false;
         MovementKeys = MovementKeys.None;
+        StraightComboPhase = StraightComboPhase.Inactive;
+        SyntheticMouseOffsetX = 0;
+        StraightComboCycleCount = 0;
+        RequiresStraightComboRearm = false;
+        IsMemoryFeedbackActive = false;
+        MemoryFeedbackState = MemoryFeedbackState.Disabled;
+        MemoryFilterStatus = string.Empty;
+        MemoryControllerStatus = string.Empty;
+        IsMemoryTelemetryValid = false;
+        MemoryHorizontalSpeed = 0d;
+        MemoryVerticalVelocity = 0d;
+        MemoryTelemetryConfidence = 0d;
+        MemoryTickConfidence = 0d;
+        MemoryRouteErrorDegrees = 0d;
+        MemoryViewRouteErrorDegrees = 0d;
+        MemoryMouseDeltaX = 0;
+        IsMemoryTickSynchronized = false;
+        HasMemoryEnvironmentTelemetry = false;
+        HasMemoryTerrainTelemetry = false;
+        HasMemoryStaminaTelemetry = false;
+        MemoryStamina = null;
+        MemoryGroundSlopeDegrees = null;
+        MemorySurfaceFriction = null;
+        MemoryCommandTick = null;
         VisualLandingState = VisualLandingState.Unknown;
         VisualConfidence = 0;
         IsVisualLandingSupported = true;
@@ -237,7 +607,7 @@ public partial class BunnyHopViewModel : ObservableObject
         AdaptiveJumpCount = 0;
         Phase = BunnyHopPhase.Ready;
         IsRunning = true;
-        SetStatus(true, $"Đã bật. Giữ {SelectedActivationKey.Name} để tool mô phỏng các nhịp Space.");
+        SetStatus(true, $"Đã bật. Giữ {SelectedActivationKey.Name} để chạy cấu hình Bunny Hop đã chọn.");
 
         try
         {
@@ -249,7 +619,7 @@ public partial class BunnyHopViewModel : ObservableObject
             {
                 Phase = BunnyHopPhase.Failed;
                 var message = LastOperationSucceeded
-                    ? "Không thể khởi tạo input hoặc mô phỏng Space/A/D. Hãy thử chạy lại tool."
+                    ? "Không thể khởi tạo hoặc mô phỏng Space/A/D/chuột. Hãy thử chạy lại tool."
                     : StatusMessage;
                 SetStatus(false, message);
             }
@@ -293,6 +663,30 @@ public partial class BunnyHopViewModel : ObservableObject
         IsCs2Foreground = update.IsCs2Foreground;
         IsForwardKeyDown = update.IsForwardKeyDown;
         MovementKeys = update.MovementKeys;
+        StraightComboPhase = update.StraightComboPhase;
+        SyntheticMouseOffsetX = update.SyntheticMouseOffsetX;
+        StraightComboCycleCount = update.StraightComboCycleCount;
+        RequiresStraightComboRearm = update.RequiresStraightComboRearm;
+        IsMemoryFeedbackActive = update.IsMemoryFeedbackActive;
+        MemoryFeedbackState = update.MemoryFeedbackState;
+        MemoryFilterStatus = update.MemoryFilterStatus;
+        MemoryControllerStatus = update.MemoryControllerStatus;
+        IsMemoryTelemetryValid = update.IsMemoryTelemetryValid;
+        MemoryHorizontalSpeed = update.MemoryHorizontalSpeed;
+        MemoryVerticalVelocity = update.MemoryVerticalVelocity;
+        MemoryTelemetryConfidence = update.MemoryTelemetryConfidence;
+        MemoryTickConfidence = update.MemoryTickConfidence;
+        MemoryRouteErrorDegrees = update.MemoryRouteErrorDegrees;
+        MemoryViewRouteErrorDegrees = update.MemoryViewRouteErrorDegrees;
+        MemoryMouseDeltaX = update.MemoryMouseDeltaX;
+        IsMemoryTickSynchronized = update.IsMemoryTickSynchronized;
+        HasMemoryEnvironmentTelemetry = update.HasMemoryEnvironmentTelemetry;
+        HasMemoryTerrainTelemetry = update.HasMemoryTerrainTelemetry;
+        HasMemoryStaminaTelemetry = update.HasMemoryStaminaTelemetry;
+        MemoryStamina = update.MemoryStamina;
+        MemoryGroundSlopeDegrees = update.MemoryGroundSlopeDegrees;
+        MemorySurfaceFriction = update.MemorySurfaceFriction;
+        MemoryCommandTick = update.MemoryCommandTick;
         VisualLandingState = update.VisualLandingState;
         VisualConfidence = update.VisualConfidence;
         IsVisualLandingSupported = update.IsVisualLandingSupported;
@@ -302,6 +696,80 @@ public partial class BunnyHopViewModel : ObservableObject
         if (!string.IsNullOrWhiteSpace(update.Message))
         {
             SetStatus(update.Phase != BunnyHopPhase.Failed, update.Message);
+        }
+
+        PublishOverlay();
+    }
+
+    internal BunnyHopOverlayUpdate BuildOverlayUpdate() => new()
+    {
+        IsEnabled = BunnyHopOverlayEnabled,
+        IsRunning = IsRunning,
+        IsCs2Foreground = IsCs2Foreground,
+        ActivationKeyName = SelectedActivationKey.Name,
+        CadenceMilliseconds = SelectedCadence.Interval.TotalMilliseconds,
+        JumpCount = JumpCount,
+        ActivityText = AutoStraightComboEnabled
+            ? StraightComboStatus
+            : AutoStrafeEnabled
+                ? AutoStrafeStatus
+                : PhaseDetail,
+        AutoStrafeEnabled = AutoStrafeEnabled,
+        AutoComboEnabled = AutoStraightComboEnabled,
+        AutoComboControlMode = SelectedStraightComboControl.Mode,
+        AutoComboProfileName = SelectedStraightComboProfile.Name,
+        AutoComboSensitivity = StraightComboSensitivity,
+        PhysicalSteeringEnabled = AutoStraightComboEnabled && StraightComboMouseSteeringEnabled,
+        LandingObservationEnabled = VisualLandingEstimateEnabled,
+        IsVisualLandingSupported = IsVisualLandingSupported,
+        IsVisualLandingSignalValid = IsVisualLandingSignalValid,
+        VisualLandingState = VisualLandingState,
+        VisualLandingConfidence = VisualConfidence,
+        AdaptiveJumpCount = AdaptiveJumpCount,
+        IsMemoryTelemetryValid = IsMemoryTelemetryValid,
+        IsMemoryFeedbackActive = IsMemoryFeedbackActive,
+        MemoryFeedbackState = MemoryFeedbackState,
+        MemoryFilterStatus = MemoryFilterStatus,
+        MemoryControllerStatus = MemoryControllerStatus,
+        MemoryHorizontalSpeed = MemoryHorizontalSpeed,
+        MemoryVerticalVelocity = MemoryVerticalVelocity,
+        MemoryTelemetryConfidence = MemoryTelemetryConfidence,
+        MemoryTickConfidence = MemoryTickConfidence,
+        MemoryRouteErrorDegrees = MemoryRouteErrorDegrees,
+        MemoryViewRouteErrorDegrees = MemoryViewRouteErrorDegrees,
+        MemoryMouseDeltaX = MemoryMouseDeltaX,
+        IsMemoryTickSynchronized = IsMemoryTickSynchronized,
+        HasMemoryEnvironmentTelemetry = HasMemoryEnvironmentTelemetry,
+        HasMemoryTerrainTelemetry = HasMemoryTerrainTelemetry,
+        HasMemoryStaminaTelemetry = HasMemoryStaminaTelemetry,
+        MemoryStamina = MemoryStamina,
+        MemoryGroundSlopeDegrees = MemoryGroundSlopeDegrees,
+        MemorySurfaceFriction = MemorySurfaceFriction,
+        MemoryCommandTick = MemoryCommandTick,
+        StatusTimestamp = Stopwatch.GetTimestamp(),
+    };
+
+    private void PublishOverlay()
+    {
+        try
+        {
+            _overlayService.Publish(BuildOverlayUpdate());
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            // Overlay chỉ là UI phụ; lỗi render/dispatcher không được làm gián đoạn input.
+        }
+    }
+
+    private void TryHideOverlay()
+    {
+        try
+        {
+            _overlayService.Hide();
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            // App đang dọn dẹp; overlay lỗi không được chặn việc nhả input/thoát.
         }
     }
 

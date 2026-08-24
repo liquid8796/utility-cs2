@@ -2,7 +2,7 @@
 
 Bộ công cụ desktop cho **Counter-Strike 2** trên Windows 10/11 — tối ưu hiệu năng, luyện movement và tự động vào server community đang đầy, giao diện WPF dark theme hiện đại.
 
-![.NET 10](https://img.shields.io/badge/.NET-10.0-blueviolet) ![WPF](https://img.shields.io/badge/UI-WPF-blue) ![Tests](https://img.shields.io/badge/tests-188%20passed-brightgreen)
+![.NET 10](https://img.shields.io/badge/.NET-10.0-blueviolet) ![WPF](https://img.shields.io/badge/UI-WPF-blue) ![Tests](https://img.shields.io/badge/tests-327%20passed-brightgreen)
 
 ## Tính năng
 
@@ -14,12 +14,17 @@ Bộ công cụ desktop cho **Counter-Strike 2** trên Windows 10/11 — tối �
 
 ### 🐇 Tab Bunny Hop
 - Giữ **Mouse 4** (mặc định) hoặc Mouse 5 để tool tự phát các nhịp Space DOWN/UP; thả phím là dừng ngay.
-- Ba profile **6 / 8 / 12 ms**; preset `Tối ưu · 8 ms` ưu tiên nhịp dày và ổn định mà không đọc trạng thái nhân vật.
-- Tuỳ chọn **Auto-strafe theo chuột** dùng Raw Input: chuột trái ghép A, chuột phải ghép D. Tool chờ người chơi tự thả W đúng kỹ thuật air-strafe; không tự xoay camera hoặc gửi W-UP.
-- Tuỳ chọn **Ước lượng tiếp đất bằng hình ảnh (thử nghiệm)** chụp cửa sổ CS2 xuống luma 160×90 trong RAM, tìm tín hiệu chuyển động tiếp đất để hỗ trợ căn chuỗi bhop trên bề mặt thay đổi và chỉ được kéo sớm một nhịp tối đa 4 ms. Nó không biết collision/map/độ cao; frame tối, smoke, scene cut, capture lỗi hoặc tín hiệu yếu luôn fallback về nhịp cố định, không bỏ hay trì hoãn nhịp nền.
+- Ba profile **6 / 8 / 12 ms**; riêng nhịp nền `Tối ưu · 8 ms` vẫn chạy cố định, không phụ thuộc trạng thái nhân vật.
+- Tuỳ chọn **Auto-strafe theo chuột** là chế độ bán tự động độc lập dùng Raw Input: chuột trái ghép A, chuột phải ghép D. Tool chờ người chơi tự thả W đúng kỹ thuật air-strafe; không tự xoay camera hoặc gửi W-UP. Chế độ này loại trừ với auto combo.
+- Tuỳ chọn **Auto combo đường thẳng** tự phối hợp Space + A/D + relative mouse MOVE bằng một mô hình air-acceleration Source-style 64 Hz. Ba chu kỳ S dài 512 / 640 / **768 ms (mặc định)**, tương ứng nhịp ổn định giữ mỗi phía 256 / 320 / **384 ms**. Để xuất phát từ tâm, cung đầu tiên chỉ dài nửa nhịp (preset mặc định: 192 ms), rồi các nửa cùng phía ở biên chu kỳ ghép thành đủ 384 ms. Micro-step 4 ms chỉ làm chuyển động mượt, còn tốc độ yaw được khóa tối đa 48°/s theo sensitivity. Mọi chu kỳ đều khép tổng mouse delta X về 0 và từng micro-step còn có chặn cứng ±64 count. Người dùng phải nhập đúng sensitivity CS2 và xác nhận `m_yaw 0.022` trước khi chạy.
+- Tùy chọn con **Rẽ theo chuột vật lý khi auto combo** cho phép người chơi đổi hướng mà không phải dừng combo. Khi nhận chuyển động tay, tool tạm ngừng yaw tự động và ghép chuột trái + A hoặc chuột phải + D; giữ hướng đó tối đa tới khi chuột ngừng quá 30 ms. Sau đó tool nhả A/D, chờ neutral 16 ms và khởi động một cung S tương đối mới quanh hướng camera hiện tại, không phát yaw bù để kéo giật camera về đường cũ. Raw Input bỏ qua các mouse MOVE có marker do chính tool phát nên không tự phản hồi vào quỹ đạo.
+- Clip tham chiếu mới dùng chuyển động chuột để gọi chuỗi `+jump/-jump` và hạ `fps_max 32`; đó không phải telemetry A/D hay bằng chứng về một quy luật strafe tối ưu. Tool **không đổi FPS của game** và chỉ dùng các cung camera chậm quan sát được làm giới hạn tham khảo.
+- Auto Combo có đúng hai cơ chế điều khiển theo thứ tự trên UI: **Cơ chế cũ · quỹ đạo dự đoán** vẫn là lựa chọn mặc định và giữ nguyên planner open-loop; **Adaptive read memory · A/D + mouse** là lựa chọn thứ hai, chỉ chạy khi người dùng chủ động chọn. Option 2 lọc velocity XYZ, view yaw và các capability tùy khả dụng (stamina, contact surface, command/landing tick), dự đoán state tới thời điểm actuation rồi dùng gain controller để chọn A/D và mouse step. Freshness, median/Hampel, acceleration, jerk, angular-rate, yaw unwrap, confidence, hysteresis và slew/rate cap đều fail-closed về đúng bước planner cũ; chuyển success/fallback không chèn một neutral gap.
+- Vòng input ngắn dùng **high-resolution waitable timer** one-shot của Windows, tự fallback sang timer thường khi cần. Scheduler không replay hay bắn dồn các tick bị lỡ, nhờ đó giữ quỹ đạo đều và vẫn dừng an toàn khi mất focus.
+- Tuỳ chọn **Quan sát tiếp đất qua memory game (thử nghiệm)** vẫn độc lập với cơ chế Auto Combo: nó chỉ cho phép cạnh airborne → grounded kéo sớm một nhịp Space tối đa 4 ms. Reader lấy snapshot coherent của on-ground, velocity và global view yaw; extended telemetry chỉ được nhận khi pawn/movement pointer và tick trước/sau còn khớp. Ground normal/friction chỉ mô tả contact context hiện tại, không phải geometry map hay địa hình phía trước. Attach/read/profile lỗi hoặc game update đều fail-closed về nhịp cố định và quỹ đạo Auto Combo cũ.
 - Chỉ chạy khi cửa sổ Counter-Strike 2 đang foreground; Alt+Tab hoặc nhả activation sẽ tạm ngừng và mọi đường dừng đều cưỡng bức nhả Space/A/D.
-- Có trạng thái strafe/hình ảnh live, bộ đếm nhịp, bộ đếm lần căn nhịp và tự phát hiện khi Windows từ chối input do chênh lệch quyền chạy.
-- Đây là input assist thử nghiệm và không thể bảo đảm mọi cú tiếp đất trên mọi tickrate/FPS. Chỉ dùng offline, luyện tập hoặc trên community server cho phép.
+- Overlay trong game là tùy chọn và mặc định tắt; khi bật, nó chỉ hiện trên client area lúc CS2 thật sự foreground, không nhận focus/click, đồng thời liệt kê config Bunny Hop đang dùng cùng health của reader/filter/controller, confidence và đồng bộ tick.
+- Đây là input assist thử nghiệm và không thể bảo đảm mọi cú tiếp đất trên mọi tickrate/FPS. Chỉ dùng offline, Practice, private hoặc community server cho phép; Valve official server có thể kick movement automation.
 
 ### 🌐 Tab Vào server
 Tự động gửi lại `connect <ip>` tới server community đang đầy cho tới khi có suất, rồi **kêu bíp** báo bạn. Chạy ngầm nên bạn cứ làm việc khác.
@@ -49,7 +54,7 @@ Tuỳ chọn của bản thân app, ghi ngay xuống `%APPDATA%\CS2Utility\setti
 ### 🛡 An toàn
 - Các tính năng cấu hình chỉ đọc/ghi file Valve chính thức hỗ trợ (`autoexec.cfg`, `cs2_video.txt`).
 - Tab Vào server chỉ dùng cơ chế chính chủ của Valve: console VConsole2, `-netconport` và `steam://connect`. **Không** đọc/ghi tiến trình game, không mở handle tới `cs2.exe`.
-- **Không** inject và **không** đọc/ghi bộ nhớ game. Bunny Hop nhận hướng chuột qua Raw Input, mô phỏng scan code Space/A/D bằng `SendInput`; chế độ hình ảnh chỉ xử lý buffer thu nhỏ trong RAM và không lưu frame.
+- **Không inject và không ghi memory game.** Bunny Hop nhận hướng chuột vật lý qua Raw Input, loại các gói synthetic mang marker riêng của tool, hoặc phát relative mouse MOVE và mô phỏng scan code Space/A/D bằng `SendInput`. Khi bật quan sát tiếp đất hoặc chủ động chọn Auto Combo option 2, tool mở handle `PROCESS_VM_READ | PROCESS_QUERY_LIMITED_INFORMATION` tới đúng tiến trình CS2 foreground; đọc local-player/on-ground/velocity/view yaw và chỉ dùng stamina/contact/tick khi profile mở rộng đã được xác minh. Mất focus hoặc dừng phiên sẽ reset nguồn đọc.
 - Bộ chắn popup chỉ đụng vào cửa sổ thuộc `steam.exe` / `steamwebhelper.exe`, và *đẩy ra ngoài màn hình* chứ không đóng ngay — vì chính cửa sổ Game Info là thứ chuyển lệnh join sang game.
 - Tự động **backup** (`.bak` kèm timestamp) trước mọi lần ghi config.
 - Từ chối ghi cài đặt video khi CS2 đang chạy (tránh bị game ghi đè).
@@ -69,7 +74,7 @@ CS2Utility.slnx
 │   │       ├── AutoConnect/      # AutoConnectEngine + Session, VConsoleProtocol,
 │   │                             # VConsole/Netcon transport, ConsoleLogTail,
 │   │                             # ConsoleLineClassifier, SteamPopupGuard
-│   │       └── BunnyHop/         # Engine nhịp, Raw Input, SendInput, visual estimator
+│   │       └── BunnyHop/         # Engine nhịp, Raw Input, SendInput, memory landing reader
 │   └── CS2Utility.App/           # WPF app (.NET 10)
 │       ├── ViewModels/           # MVVM — CommunityToolkit.Mvvm (source generators)
 │       ├── Views/                # MainWindow + 5 trang (DataTemplate map VM → View)
@@ -80,9 +85,9 @@ CS2Utility.slnx
 │       └── Services/             # ClipboardService, JsonAppSettingsStore, AppPaths,
 │                                 # TrayIcon (NotifyIcon ở khay hệ thống)
 ├── tests/
-│   ├── CS2Utility.Core.Tests/    # xUnit — 172 tests: config, AutoConnect, BunnyHop
+│   ├── CS2Utility.Core.Tests/    # xUnit — 328 tests: config, AutoConnect, BunnyHop
 │   │                             # và VConsole server giả trên loopback
-│   └── CS2Utility.App.Tests/     # xUnit — 16 tests: cấu hình app + sơ đồ DI
+│   └── CS2Utility.App.Tests/     # xUnit — 42 tests: cấu hình app + sơ đồ DI + overlay
 └── tools/
     └── IconGen/                  # Sinh .ico nhiều độ phân giải từ Logo.xaml
 ```

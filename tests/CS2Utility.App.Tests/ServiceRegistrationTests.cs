@@ -53,8 +53,10 @@ public sealed class ServiceRegistrationTests
 
         var jump = provider.GetRequiredService<IJumpInputSender>();
         var movement = provider.GetRequiredService<IMovementInputSender>();
+        var straightCombo = provider.GetRequiredService<IStraightComboInputSender>();
 
         Assert.Same(jump, movement);
+        Assert.Same(jump, straightCombo);
         Assert.IsType<WindowsJumpInputSender>(jump);
     }
 
@@ -69,5 +71,31 @@ public sealed class ServiceRegistrationTests
         Assert.Same(first, second);
         Assert.IsAssignableFrom<IDisposable>(first);
         Assert.False(first.IsHealthy);
+    }
+
+    [Fact]
+    public void LandingEstimator_IsReadOnlyMemorySingletonAndDisposable()
+    {
+        using var provider = BuildProvider();
+
+        var first = provider.GetRequiredService<IVisualLandingEstimator>();
+        var second = provider.GetRequiredService<IVisualLandingEstimator>();
+
+        Assert.Same(first, second);
+        Assert.IsType<WindowsGameMemoryLandingEstimator>(first);
+        Assert.IsAssignableFrom<IDisposable>(first);
+    }
+
+    [Fact]
+    public void BunnyHopOverlay_IsSingletonAndOwnedByTheContainer()
+    {
+        using var provider = BuildProvider();
+
+        var first = provider.GetRequiredService<IBunnyHopOverlayService>();
+        var second = provider.GetRequiredService<IBunnyHopOverlayService>();
+
+        Assert.Same(first, second);
+        Assert.IsType<WindowsBunnyHopOverlayService>(first);
+        Assert.IsAssignableFrom<IDisposable>(first);
     }
 }

@@ -76,9 +76,9 @@
             <!-- ===== SAFETY ===== -->
             <Border Style="{StaticResource Card}" Margin="0,14,0,0">
                 <StackPanel>
-                    <TextBlock Style="{StaticResource H2}" Text="Cam kết an toàn" />
+                    <TextBlock Style="{StaticResource H2}" Text="Minh bạch &amp; an toàn" />
                     <TextBlock Style="{StaticResource Body}" Margin="0,6,0,0"
-                               Text="• Tool chỉ đọc/ghi các file config mà Valve chính thức hỗ trợ (autoexec.cfg, cs2_video.txt).&#x0a;• Không inject, không đọc/ghi bộ nhớ game, không giả lập phím — không có gì để anti-cheat phát hiện.&#x0a;• Mọi file được backup tự động (.bak kèm thời gian) trước khi ghi.&#x0a;• Muốn gỡ? Xoá section có marker CS2Utility trong autoexec.cfg hoặc dùng nút 'Gỡ bind của tool'." />
+                               Text="• Các tab cấu hình chỉ đọc/ghi file Valve hỗ trợ (autoexec.cfg, cs2_video.txt).&#x0a;• Tool không inject hoặc ghi memory. Bunny Hop mô phỏng input; các option memory chỉ đọc on-ground, velocity XYZ, view yaw và—khi profile build khớp—stamina, contact surface cùng command/landing tick của local player. Surface contact là context hiện tại, không phải quét geometry map.&#x0a;• Chỉ dùng Bunny Hop ở offline, Practice, private hoặc server cho phép; không có cam kết né anti-cheat.&#x0a;• Mọi file được backup tự động (.bak kèm thời gian) trước khi ghi. Muốn gỡ, xoá section CS2Utility hoặc dùng nút 'Gỡ bind của tool'." />
                 </StackPanel>
             </Border>
 

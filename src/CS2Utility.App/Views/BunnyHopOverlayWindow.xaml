@@ -1,0 +1,127 @@
+<Window x:Class="CS2Utility.Views.BunnyHopOverlayWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="CS2 Utility Bunny Hop Overlay"
+        Width="1"
+        Height="1"
+        Left="-32000"
+        Top="-32000"
+        WindowStartupLocation="Manual"
+        WindowStyle="None"
+        ResizeMode="NoResize"
+        AllowsTransparency="True"
+        Background="Transparent"
+        ShowActivated="False"
+        ShowInTaskbar="False"
+        Focusable="False"
+        IsHitTestVisible="False"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True">
+    <Grid IsHitTestVisible="False">
+        <Border Width="360"
+                HorizontalAlignment="Left"
+                VerticalAlignment="Top"
+                Margin="24"
+                Padding="16,14"
+                CornerRadius="10"
+                Background="#DC0C111B"
+                BorderBrush="#AA53657B"
+                BorderThickness="1">
+            <StackPanel>
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Text="{Binding Heading}"
+                               FontFamily="Segoe UI Variable Display, Segoe UI"
+                               FontSize="12"
+                               FontWeight="Bold"
+                               Foreground="#FF66E3A4" />
+                    <TextBlock Grid.Column="1"
+                               Text="{Binding CounterText}"
+                               FontFamily="Cascadia Mono, Consolas"
+                               FontSize="12"
+                               FontWeight="SemiBold"
+                               Foreground="#FFF2F5FA" />
+                </Grid>
+
+                <TextBlock Margin="0,7,0,0"
+                           Text="{Binding ActivityText}"
+                           TextWrapping="Wrap"
+                           FontFamily="Segoe UI Variable Display, Segoe UI"
+                           FontSize="12"
+                           Foreground="#FFD5DCE8" />
+
+                <Border Height="1" Margin="0,11,0,9" Background="#6653657B" />
+
+                <ItemsControl ItemsSource="{Binding ConfigurationLines}">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate>
+                            <Grid Margin="0,2">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="12" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Ellipse Width="4" Height="4" Fill="#FF6AB6FF" VerticalAlignment="Center" />
+                                <TextBlock Grid.Column="1"
+                                           Text="{Binding}"
+                                           TextWrapping="Wrap"
+                                           FontFamily="Cascadia Mono, Consolas"
+                                           FontSize="11"
+                                           Foreground="#FFC5CEDB" />
+                            </Grid>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+
+                <Border Margin="0,10,0,0"
+                        Padding="10,8"
+                        CornerRadius="7"
+                        Background="#CC171B24"
+                        Visibility="{Binding ShowAutoComboHealth, Converter={StaticResource BoolToVisibility}}">
+                    <Border.Style>
+                        <Style TargetType="Border">
+                            <Setter Property="BorderBrush" Value="#FF826E38" />
+                            <Setter Property="BorderThickness" Value="1" />
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding UsesMemoryFeedback}" Value="False">
+                                    <Setter Property="BorderBrush" Value="#FF53657B" />
+                                </DataTrigger>
+                                <DataTrigger Binding="{Binding IsMemoryHealthy}" Value="True">
+                                    <Setter Property="BorderBrush" Value="#FF2F9364" />
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </Border.Style>
+                    <StackPanel>
+                        <TextBlock Text="{Binding MemoryHealthText}"
+                                   FontFamily="Cascadia Mono, Consolas"
+                                   FontSize="11"
+                                   FontWeight="SemiBold"
+                                   Foreground="#FFF2F5FA" />
+                        <TextBlock Margin="0,4,0,0"
+                                   Text="{Binding MemoryPipelineText}"
+                                   TextWrapping="Wrap"
+                                   FontFamily="Cascadia Mono, Consolas"
+                                   FontSize="10.5"
+                                   Foreground="#FFC5CEDB" />
+                        <TextBlock Margin="0,3,0,0"
+                                   Text="{Binding MemoryConfidenceTickText}"
+                                   TextWrapping="Wrap"
+                                   FontFamily="Segoe UI Variable Display, Segoe UI"
+                                   FontSize="10.5"
+                                   Foreground="#FFAAB5C5" />
+                        <TextBlock Margin="0,3,0,0"
+                                   Text="{Binding MemoryEnvironmentText}"
+                                   TextWrapping="Wrap"
+                                   FontFamily="Cascadia Mono, Consolas"
+                                   FontSize="10.5"
+                                   Foreground="#FF85C7F2"
+                                   Visibility="{Binding ShowMemoryEnvironment, Converter={StaticResource BoolToVisibility}}" />
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </Border>
+    </Grid>
+</Window>

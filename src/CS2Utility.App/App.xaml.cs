@@ -72,13 +72,15 @@ public partial class App : Application
         services.AddSingleton<WindowsJumpInputSender>();
         services.AddSingleton<IJumpInputSender>(provider => provider.GetRequiredService<WindowsJumpInputSender>());
         services.AddSingleton<IMovementInputSender>(provider => provider.GetRequiredService<WindowsJumpInputSender>());
+        services.AddSingleton<IStraightComboInputSender>(provider => provider.GetRequiredService<WindowsJumpInputSender>());
         services.AddSingleton<IMouseDeltaSource, WindowsRawMouseDeltaSource>();
-        services.AddSingleton<IVisualLandingEstimator, WindowsVisualLandingEstimator>();
+        services.AddSingleton<IVisualLandingEstimator, WindowsGameMemoryLandingEstimator>();
         services.AddSingleton<IBunnyHopEngine, BunnyHopEngine>();
 
         // App services
         services.AddSingleton<IClipboardService, ClipboardService>();
         services.AddSingleton<IAppSettingsStore, JsonAppSettingsStore>();
+        services.AddSingleton<IBunnyHopOverlayService, WindowsBunnyHopOverlayService>();
 
         // Một AppSettings dùng chung cho cả app. Nếu mỗi ViewModel tự Load() một bản
         // riêng thì bản nào Save() sau cùng sẽ ghi đè thay đổi của bản kia.

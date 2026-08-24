@@ -9,4 +9,9 @@
     <InternalsVisibleTo Include="CS2Utility.Core.Tests" />
   </ItemGroup>
 
+  <ItemGroup>
+    <PackageReference Include="ValveResourceFormat" Version="20.0.6980" />
+    <PackageReference Include="ValveResourceFormat.Renderer" Version="20.0.6980" />
+  </ItemGroup>
+
 </Project>

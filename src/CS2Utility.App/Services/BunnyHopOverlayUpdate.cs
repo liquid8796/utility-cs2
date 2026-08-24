@@ -38,6 +38,30 @@ public sealed record BunnyHopOverlayUpdate
 
     public bool LandingObservationEnabled { get; init; }
 
+    public bool SideObstacleAvoidanceEnabled { get; init; }
+
+    public bool LowHeadroomAvoidanceEnabled { get; init; }
+
+    public bool IsMapGeometrySupported { get; init; }
+
+    public bool IsMapGeometryValid { get; init; }
+
+    public string MapGeometryDiagnosticCode { get; init; } = string.Empty;
+
+    public string CurrentMapName { get; init; } = string.Empty;
+
+    public double LeftObstacleClearance { get; init; }
+
+    public double RightObstacleClearance { get; init; }
+
+    public double ForwardObstacleClearance { get; init; }
+
+    public double OverheadObstacleClearance { get; init; }
+
+    public SideObstacleAvoidanceState SideObstacleAvoidanceState { get; init; }
+
+    public LowHeadroomAvoidanceState LowHeadroomAvoidanceState { get; init; }
+
     public bool IsVisualLandingSupported { get; init; } = true;
 
     public bool IsVisualLandingSignalValid { get; init; }
@@ -114,6 +138,9 @@ internal sealed record BunnyHopOverlayPresentation(
     {
         ArgumentNullException.ThrowIfNull(update);
 
+        var age = GetStatusAge(update.StatusTimestamp, nowTimestamp);
+        var statusIsFresh = age <= MaximumStatusAge;
+
         var configurations = new List<string>
         {
             $"Space · {update.CadenceMilliseconds:0} ms · giữ {update.ActivationKeyName}",
@@ -149,8 +176,18 @@ internal sealed record BunnyHopOverlayPresentation(
             configurations.Add($"Căn nhịp on-ground · {landingHealth}");
         }
 
-        var age = GetStatusAge(update.StatusTimestamp, nowTimestamp);
-        var statusIsFresh = age <= MaximumStatusAge;
+        if (update.LandingObservationEnabled && update.SideObstacleAvoidanceEnabled)
+        {
+            configurations.Add(
+                $"Vật cản L/R · {BuildSideObstacleStatus(update, statusIsFresh)}");
+        }
+
+        if (update.LandingObservationEnabled && update.LowHeadroomAvoidanceEnabled)
+        {
+            configurations.Add(
+                $"Khoảng hở cửa · {BuildLowHeadroomStatus(update, statusIsFresh)}");
+        }
+
         var usesMemoryFeedback = update.AutoComboEnabled &&
                                  update.AutoComboControlMode == StraightComboControlMode.MemoryFeedback;
 
@@ -333,6 +370,80 @@ internal sealed record BunnyHopOverlayPresentation(
         return $"VEL {horizontalSpeed} · VZ {verticalVelocity} · STAM {stamina} · " +
                $"CONTACT slope {slope} μ {friction} · CMD {commandTick}";
     }
+
+    private static string BuildSideObstacleStatus(
+        BunnyHopOverlayUpdate update,
+        bool statusIsFresh)
+    {
+        if (!statusIsFresh || update.SideObstacleAvoidanceState == SideObstacleAvoidanceState.Stale)
+        {
+            return "STALE · READ WAIT";
+        }
+
+        if (update.SideObstacleAvoidanceState == SideObstacleAvoidanceState.Unsupported)
+        {
+            return "UNSUPPORTED";
+        }
+
+        if (!update.IsMapGeometryValid ||
+            update.SideObstacleAvoidanceState is SideObstacleAvoidanceState.Disabled or
+                SideObstacleAvoidanceState.WaitingForGeometry)
+        {
+            return BuildGeometryWaitText(update.MapGeometryDiagnosticCode);
+        }
+
+        return update.SideObstacleAvoidanceState switch
+        {
+            SideObstacleAvoidanceState.Clear =>
+                $"CLEAR · L {FormatClearance(update.LeftObstacleClearance)} · " +
+                $"R {FormatClearance(update.RightObstacleClearance)}",
+            SideObstacleAvoidanceState.AvoidingLeft => "AVOID L",
+            SideObstacleAvoidanceState.AvoidingRight => "AVOID R",
+            SideObstacleAvoidanceState.Blocked => "BLOCKED · NEUTRAL",
+            _ => BuildGeometryWaitText(update.MapGeometryDiagnosticCode),
+        };
+    }
+
+    private static string BuildLowHeadroomStatus(
+        BunnyHopOverlayUpdate update,
+        bool statusIsFresh)
+    {
+        if (!statusIsFresh || update.LowHeadroomAvoidanceState == LowHeadroomAvoidanceState.Stale)
+        {
+            return "STALE · READ WAIT";
+        }
+
+        if (update.LowHeadroomAvoidanceState == LowHeadroomAvoidanceState.Unsupported)
+        {
+            return "UNSUPPORTED";
+        }
+
+        if (!update.IsMapGeometryValid ||
+            update.LowHeadroomAvoidanceState is LowHeadroomAvoidanceState.Disabled or
+                LowHeadroomAvoidanceState.WaitingForGeometry)
+        {
+            return BuildGeometryWaitText(update.MapGeometryDiagnosticCode);
+        }
+
+        return update.LowHeadroomAvoidanceState switch
+        {
+            LowHeadroomAvoidanceState.Clear =>
+                $"CLEAR · HEAD {FormatClearance(update.OverheadObstacleClearance)}",
+            LowHeadroomAvoidanceState.AvoidingLeft => "LOW · AVOID L",
+            LowHeadroomAvoidanceState.AvoidingRight => "LOW · AVOID R",
+            LowHeadroomAvoidanceState.HoldingJump => "LOW · SPACE PAUSED",
+            _ => BuildGeometryWaitText(update.MapGeometryDiagnosticCode),
+        };
+    }
+
+    private static string BuildGeometryWaitText(string diagnosticCode)
+    {
+        var diagnostic = NormalizeStatus(diagnosticCode, string.Empty);
+        return string.IsNullOrEmpty(diagnostic) ? "READ WAIT" : $"READ WAIT · {diagnostic}";
+    }
+
+    private static string FormatClearance(double clearance) =>
+        double.IsFinite(clearance) && clearance >= 0d ? $"{clearance:0} u" : "—";
 
     private static string NormalizeStatus(string status, string fallback)
     {

@@ -214,7 +214,7 @@
                                     <TextBlock Style="{StaticResource Caption}"
                                                Margin="2,7,0,0"
                                                TextWrapping="Wrap"
-                                               Text="Quỹ đạo dự đoán vẫn là fallback và không đổi hành vi cũ. Adaptive read-memory chỉ đọc velocity XYZ, yaw, stamina, contact/surface hiện tại và command tick; không ghi memory. Surface contact là trạng thái ngay dưới player, không phải quét map hoặc dự đoán địa hình phía trước." />
+                                               Text="Quỹ đạo dự đoán vẫn là fallback và không đổi hành vi cũ. Adaptive read-memory đọc velocity XYZ, yaw, stamina, contact/surface hiện tại và command tick; không ghi memory. Surface contact chỉ là trạng thái ngay dưới player; geometry vật cản phía trước chỉ được dùng khi người dùng bật riêng tùy chọn tránh va chạm trong mục quan sát địa hình." />
 
                                     <Grid Margin="2,14,0,2">
                                         <TextBlock Style="{StaticResource Caption}" Text="SENSITIVITY CS2" />
@@ -317,18 +317,56 @@
                                 <CheckBox Style="{StaticResource ToggleSwitch}"
                                           IsChecked="{Binding VisualLandingEstimateEnabled}"
                                           IsEnabled="{Binding IsIdle}"
-                                          AutomationProperties.Name="Bật quan sát tiếp đất qua memory game"
-                                          AutomationProperties.HelpText="Mở tiến trình CS2 với quyền chỉ đọc, lấy cờ on-ground của local player và chỉ hỗ trợ kéo sớm nhịp Space tối đa 4 mili giây. Không inject hoặc ghi memory."
-                                          Content="Quan sát tiếp đất qua memory game (thử nghiệm)" />
+                                          AutomationProperties.Name="Bật quan sát địa hình qua memory game"
+                                          AutomationProperties.HelpText="Mở tiến trình CS2 với quyền chỉ đọc. Chức năng nền nhận cạnh tiếp đất; hai tùy chọn con ghép vị trí memory với static collision trong VPK để quan sát vật cản trái/phải và khoảng hở cửa. Không inject hoặc ghi memory/file game."
+                                          Content="Quan sát địa hình qua memory game (thử nghiệm)" />
                                 <TextBlock Style="{StaticResource Caption}"
                                            Margin="52,8,0,0"
                                            TextWrapping="Wrap"
-                                           Text="Đọc cờ on-ground của local player để nhận cạnh airborne → grounded và kéo sớm tối đa 4 ms. Tín hiệu surface contact chỉ mô tả mặt tiếp xúc hiện tại, không quét map hay dự đoán địa hình phía trước; attach, signature hoặc read lỗi luôn dùng lại nhịp cố định." />
+                                           Text="Memory cung cấp on-ground, velocity/yaw và vị trí. Các tùy chọn con đều mặc định tắt; khi bật, chúng đọc thêm static world collision trong VPK của map và chỉ can thiệp Auto Combo khi snapshot coherent. Prop/cửa di động có thể không nằm trong geometry này." />
                                 <TextBlock Margin="52,10,0,0"
                                            Foreground="{StaticResource Brush.Warning}"
                                            FontFamily="{StaticResource Font.Mono}"
                                            FontSize="12"
                                            Text="{Binding VisualLandingStatus}" />
+
+                                <Border Margin="52,14,0,0"
+                                        Padding="12,11"
+                                        CornerRadius="8"
+                                        Background="#66101922"
+                                        BorderBrush="#6653657B"
+                                        BorderThickness="1"
+                                        Visibility="{Binding ShowTerrainAvoidanceOptions, Converter={StaticResource BoolToVisibility}}">
+                                    <StackPanel>
+                                        <TextBlock Style="{StaticResource Caption}"
+                                                   FontWeight="SemiBold"
+                                                   Text="TÙY CHỌN TRÁNH VA CHẠM · MẶC ĐỊNH TẮT" />
+
+                                        <CheckBox Style="{StaticResource ToggleSwitch}"
+                                                  Margin="0,10,0,0"
+                                                  IsChecked="{Binding SideObstacleAvoidanceEnabled}"
+                                                  IsEnabled="{Binding CanConfigureTerrainAvoidance}"
+                                                  AutomationProperties.Name="Tránh vật cản bên trái và phải"
+                                                  AutomationProperties.HelpText="Khi Auto Combo chạy, dùng geometry read-only để giảm hoặc đổi cung A/D và chuột trước vật cản ở hai bên. Read lỗi thì không áp dụng hiệu chỉnh geometry."
+                                                  Content="Tránh vật cản bên trái/phải" />
+                                        <TextBlock Style="{StaticResource Caption}"
+                                                   Margin="52,6,0,0"
+                                                   TextWrapping="Wrap"
+                                                   Text="{Binding SideObstacleAvoidanceStatus}" />
+
+                                        <CheckBox Style="{StaticResource ToggleSwitch}"
+                                                  Margin="0,13,0,0"
+                                                  IsChecked="{Binding LowHeadroomAvoidanceEnabled}"
+                                                  IsEnabled="{Binding CanConfigureTerrainAvoidance}"
+                                                  AutomationProperties.Name="Tránh khoảng hở thấp ở cửa và lối vào"
+                                                  AutomationProperties.HelpText="Quan sát khoảng hở phía trước và phía trên. Khi còn hành lang khả thi, Auto Combo vẫn giữ Space, strafe lệch khỏi mép nguy hiểm rồi đảo A/D + chuột về tâm cửa; chỉ tạm ngắt Space khi không có đường né an toàn. Read lỗi thì không áp dụng hiệu chỉnh geometry."
+                                                  Content="Tránh cửa/lối vào có khoảng hở thấp" />
+                                        <TextBlock Style="{StaticResource Caption}"
+                                                   Margin="52,6,0,0"
+                                                   TextWrapping="Wrap"
+                                                   Text="{Binding LowHeadroomAvoidanceStatus}" />
+                                    </StackPanel>
+                                </Border>
                             </StackPanel>
                         </Border>
                     </Grid>
@@ -401,7 +439,7 @@
                                Style="{StaticResource Caption}"
                                TextWrapping="Wrap">
                         <Run Text="Minh bạch kỹ thuật: " Foreground="{StaticResource Brush.Text}" FontWeight="SemiBold" />
-                        <Run Text="không inject DLL, không ghi memory và không sửa file game; tool dùng Raw Input khi bám chuột vật lý, mô phỏng scan code Space/A/D cùng relative mouse MOVE bằng SendInput. Khi bật quan sát tiếp đất hoặc chọn Auto Combo số 2, tool mở handle read-only tới cs2.exe và đọc local-player pointer, on-ground, velocity XYZ, yaw cùng các capability stamina/contact surface/command tick nếu có; lỗi luôn fallback về nhịp/quỹ đạo cũ." />
+                        <Run Text="không inject DLL, không ghi memory và không sửa file game; tool dùng Raw Input khi bám chuột vật lý, mô phỏng scan code Space/A/D cùng relative mouse MOVE bằng SendInput. Khi bật quan sát địa hình hoặc chọn Auto Combo số 2, tool mở handle read-only tới cs2.exe để đọc local-player, on-ground, velocity XYZ, yaw và capability stamina/contact/tick nếu có. Hai option tránh va chạm đọc riêng console.log và static collision trong VPK; lỗi luôn fallback về nhịp/quỹ đạo cũ." />
                     </TextBlock>
                 </Grid>
             </Border>

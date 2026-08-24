@@ -26,6 +26,16 @@ public sealed class BunnyHopOverlayUpdateTests
             AutoComboSensitivity = 1.25d,
             PhysicalSteeringEnabled = true,
             LandingObservationEnabled = true,
+            SideObstacleAvoidanceEnabled = true,
+            LowHeadroomAvoidanceEnabled = true,
+            IsMapGeometrySupported = true,
+            IsMapGeometryValid = true,
+            CurrentMapName = "de_nuke",
+            LeftObstacleClearance = 42d,
+            RightObstacleClearance = 75d,
+            OverheadObstacleClearance = 51d,
+            SideObstacleAvoidanceState = SideObstacleAvoidanceState.AvoidingLeft,
+            LowHeadroomAvoidanceState = LowHeadroomAvoidanceState.HoldingJump,
             IsVisualLandingSupported = true,
             IsVisualLandingSignalValid = true,
             VisualLandingState = VisualLandingState.ContactLikely,
@@ -63,6 +73,8 @@ public sealed class BunnyHopOverlayUpdateTests
         Assert.Contains(presentation.ConfigurationLines, static line => line.Contains("Adaptive memory · A/D + mouse"));
         Assert.Contains(presentation.ConfigurationLines, static line => line.Contains("Rẽ theo chuột vật lý"));
         Assert.Contains(presentation.ConfigurationLines, static line => line.Contains("on-ground"));
+        Assert.Contains(presentation.ConfigurationLines, static line => line.Contains("Vật cản L/R · AVOID L"));
+        Assert.Contains(presentation.ConfigurationLines, static line => line.Contains("Khoảng hở cửa · LOW · SPACE PAUSED"));
         Assert.Contains(presentation.ConfigurationLines, static line =>
             line.Contains("CONTACT 96%") && line.Contains("sync 3"));
         Assert.True(presentation.ShowAutoComboHealth);
@@ -82,6 +94,81 @@ public sealed class BunnyHopOverlayUpdateTests
         Assert.Contains("STAM 37.5", presentation.MemoryEnvironmentText);
         Assert.Contains("slope 12.3°", presentation.MemoryEnvironmentText);
         Assert.Contains("CMD 1234", presentation.MemoryEnvironmentText);
+    }
+
+    [Fact]
+    public void Presentation_KeepsEnabledTerrainLabelsVisibleWhileGeometryReadIsWaiting()
+    {
+        var timestamp = Stopwatch.GetTimestamp();
+        var presentation = BunnyHopOverlayPresentation.Create(
+            new BunnyHopOverlayUpdate
+            {
+                LandingObservationEnabled = true,
+                SideObstacleAvoidanceEnabled = true,
+                LowHeadroomAvoidanceEnabled = true,
+                SideObstacleAvoidanceState = SideObstacleAvoidanceState.WaitingForGeometry,
+                LowHeadroomAvoidanceState = LowHeadroomAvoidanceState.WaitingForGeometry,
+                StatusTimestamp = timestamp,
+            },
+            timestamp);
+
+        Assert.Contains(presentation.ConfigurationLines, static line =>
+            line == "Vật cản L/R · READ WAIT");
+        Assert.Contains(presentation.ConfigurationLines, static line =>
+            line == "Khoảng hở cửa · READ WAIT");
+    }
+
+    [Fact]
+    public void Presentation_HidesTerrainChildrenUnlessParentAndChildAreEnabled()
+    {
+        var timestamp = Stopwatch.GetTimestamp();
+        var withoutParent = BunnyHopOverlayPresentation.Create(
+            new BunnyHopOverlayUpdate
+            {
+                SideObstacleAvoidanceEnabled = true,
+                LowHeadroomAvoidanceEnabled = true,
+                StatusTimestamp = timestamp,
+            },
+            timestamp);
+
+        Assert.DoesNotContain(withoutParent.ConfigurationLines, static line =>
+            line.Contains("Vật cản L/R") || line.Contains("Khoảng hở cửa"));
+
+        var oneChild = BunnyHopOverlayPresentation.Create(
+            new BunnyHopOverlayUpdate
+            {
+                LandingObservationEnabled = true,
+                SideObstacleAvoidanceEnabled = true,
+                StatusTimestamp = timestamp,
+            },
+            timestamp);
+
+        Assert.Contains(oneChild.ConfigurationLines, static line => line.Contains("Vật cản L/R"));
+        Assert.DoesNotContain(oneChild.ConfigurationLines, static line => line.Contains("Khoảng hở cửa"));
+    }
+
+    [Fact]
+    public void Presentation_DowngradesOldClearGeometryToStaleReadWait()
+    {
+        var timestamp = Stopwatch.GetTimestamp();
+        var presentation = BunnyHopOverlayPresentation.Create(
+            new BunnyHopOverlayUpdate
+            {
+                LandingObservationEnabled = true,
+                SideObstacleAvoidanceEnabled = true,
+                LowHeadroomAvoidanceEnabled = true,
+                IsMapGeometrySupported = true,
+                IsMapGeometryValid = true,
+                SideObstacleAvoidanceState = SideObstacleAvoidanceState.Clear,
+                LowHeadroomAvoidanceState = LowHeadroomAvoidanceState.Clear,
+                StatusTimestamp = timestamp,
+            },
+            timestamp + MillisecondsToTicks(1_000));
+
+        Assert.Contains(presentation.ConfigurationLines, static line =>
+            line == "Vật cản L/R · STALE · READ WAIT");
+        Assert.Contains(presentation.ConfigurationLines, static line =>
+            line == "Khoảng hở cửa · STALE · READ WAIT");
     }
 
     [Fact]

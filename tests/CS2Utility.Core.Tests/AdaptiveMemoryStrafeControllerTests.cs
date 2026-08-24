@@ -518,7 +518,11 @@ public sealed class AdaptiveMemoryStrafeControllerTests
             }
         }
 
-        Assert.True(sawActuation);
+        Assert.True(
+            sawActuation,
+            $"view={viewYaw:0.###}; status={controller.LastDecision.Status}; " +
+            $"dx={controller.LastDecision.MouseDeltaX}; " +
+            $"route={controller.LastDecision.RouteErrorDegrees:0.###}");
     }
 
     [Fact]
@@ -565,7 +569,7 @@ public sealed class AdaptiveMemoryStrafeControllerTests
     }
 
     [Fact]
-    public void PhysicalHandoff_AlignedFreshYawLatchesLegacyPairAcrossDuplicateAndStaleReads()
+    public void PhysicalHandoff_FreshYawCentersBeforeLatchingAcrossDuplicateAndStaleReads()
     {
         var controller = CreateController(minimumSideHoldSteps: 1);
         var plannedLeft = LeftStep() with { MouseDeltaX = -8, OffsetX = -8 };
@@ -574,22 +578,41 @@ public sealed class AdaptiveMemoryStrafeControllerTests
             rawRouteHeadingDegrees: 5d,
             rawViewYawDegrees: 8d);
 
-        var aligned = controller.RecoverBoundedRoute(
+        var firstCorrection = controller.RecoverBoundedRoute(
             plannedLeft,
             deliveredCycleOffsetX: 0,
             rawViewYawDegrees: 5.25d,
             observationTimestamp: Timestamp + 1);
+        var firstYaw = 5.25d - (firstCorrection.MouseDeltaX * 0.022d);
+        var secondCorrection = controller.RecoverBoundedRoute(
+            plannedLeft,
+            deliveredCycleOffsetX: firstCorrection.MouseDeltaX,
+            rawViewYawDegrees: firstYaw,
+            observationTimestamp: Timestamp + 2);
+        var centeredYaw = firstYaw - (secondCorrection.MouseDeltaX * 0.022d);
+        var aligned = controller.RecoverBoundedRoute(
+            plannedLeft,
+            deliveredCycleOffsetX: firstCorrection.MouseDeltaX + secondCorrection.MouseDeltaX,
+            rawViewYawDegrees: centeredYaw,
+            observationTimestamp: Timestamp + 3);
         var duplicate = controller.RecoverBoundedRoute(
             plannedRight,
-            deliveredCycleOffsetX: aligned.MouseDeltaX,
-            rawViewYawDegrees: 5.25d,
-            observationTimestamp: Timestamp + 1);
+            deliveredCycleOffsetX: firstCorrection.MouseDeltaX + secondCorrection.MouseDeltaX,
+            rawViewYawDegrees: centeredYaw,
+            observationTimestamp: Timestamp + 3);
         var stale = controller.RecoverBoundedRoute(
             plannedLeft,
-            deliveredCycleOffsetX: aligned.MouseDeltaX + duplicate.MouseDeltaX,
+            deliveredCycleOffsetX: firstCorrection.MouseDeltaX +
+                                   secondCorrection.MouseDeltaX +
+                                   duplicate.MouseDeltaX,
             rawViewYawDegrees: null,
             observationTimestamp: 0);
 
+        Assert.Equal(MovementKeys.None, firstCorrection.Movement);
+        Assert.Equal(MovementKeys.None, secondCorrection.Movement);
+        Assert.True(firstCorrection.MouseDeltaX > 0);
+        Assert.True(secondCorrection.MouseDeltaX > 0);
+        Assert.InRange(Math.Abs(centeredYaw - 5d), 0d, 0.02d);
         Assert.Equal(plannedLeft, aligned);
         Assert.Equal(plannedRight, duplicate);
         Assert.Equal(plannedLeft, stale);
@@ -644,12 +667,28 @@ public sealed class AdaptiveMemoryStrafeControllerTests
             AdaptiveMemoryStrafeStatus.StaleRouteHold,
             controller.LastDecision.Status);
 
-        var rearmed = controller.RecoverBoundedRoute(
+        var firstRecovery = controller.RecoverBoundedRoute(
             planned,
             deliveredCycleOffsetX: 0,
             rawViewYawDegrees: 0.2d,
             observationTimestamp: Timestamp + 3);
+        var firstRecoveredYaw = 0.2d - (firstRecovery.MouseDeltaX * 0.022d);
+        var secondRecovery = controller.RecoverBoundedRoute(
+            planned,
+            deliveredCycleOffsetX: firstRecovery.MouseDeltaX,
+            rawViewYawDegrees: firstRecoveredYaw,
+            observationTimestamp: Timestamp + 4);
+        var centeredYaw = firstRecoveredYaw - (secondRecovery.MouseDeltaX * 0.022d);
+        var rearmed = controller.RecoverBoundedRoute(
+            planned,
+            deliveredCycleOffsetX: firstRecovery.MouseDeltaX + secondRecovery.MouseDeltaX,
+            rawViewYawDegrees: centeredYaw,
+            observationTimestamp: Timestamp + 5);
 
+        Assert.Equal(MovementKeys.None, firstRecovery.Movement);
+        Assert.Equal(MovementKeys.None, secondRecovery.Movement);
+        Assert.True(firstRecovery.MouseDeltaX > 0);
+        Assert.True(secondRecovery.MouseDeltaX > 0);
         Assert.Equal(planned, rearmed);
         Assert.Equal(
             AdaptiveMemoryStrafeStatus.LegacyRouteFallback,
@@ -734,6 +773,79 @@ public sealed class AdaptiveMemoryStrafeControllerTests
     }
 
     [Theory]
+    [InlineData(32, 0.5d)]
+    [InlineData(48, 0.5d)]
+    [InlineData(64, 0.5d)]
+    [InlineData(120, 0.5d)]
+    [InlineData(32, 1d)]
+    [InlineData(48, 1d)]
+    [InlineData(64, 1d)]
+    [InlineData(120, 1d)]
+    [InlineData(32, 4d)]
+    [InlineData(48, 4d)]
+    [InlineData(64, 4d)]
+    [InlineData(120, 4d)]
+    public void PhysicalHandoff_YawRecoveryConvergesMonotonicallyAtSparseCadences(
+        int observationCadenceMilliseconds,
+        double sensitivity)
+    {
+        double[] initialErrors = [0.16d, 0.20d, 0.34d, 2d];
+        var planned = LeftStep() with { MouseDeltaX = -8, OffsetX = -8 };
+        var mouseDegreesPerCount = sensitivity * 0.022d;
+        var tolerance = Math.Max(0.03d, (mouseDegreesPerCount * 0.5d) + 0.000_001d);
+
+        foreach (var initialMagnitude in initialErrors)
+        {
+            foreach (var direction in new[] { -1d, 1d })
+            {
+                var controller = CreateController(
+                    minimumSideHoldSteps: 1,
+                    sensitivity: sensitivity);
+                var viewYaw = initialMagnitude * direction;
+                var previousMagnitude = Math.Abs(viewYaw);
+                var deliveredOffset = 0;
+                var timestamp = Timestamp;
+                var reachedFallback = false;
+                controller.ResetForPhysicalHandoff(0d, viewYaw);
+
+                for (var sample = 0; sample < 24; sample++)
+                {
+                    timestamp += MillisecondsToTicks(observationCadenceMilliseconds);
+                    var step = controller.RecoverBoundedRoute(
+                        planned,
+                        deliveredOffset,
+                        viewYaw,
+                        timestamp);
+                    if (controller.LastDecision.Status ==
+                        AdaptiveMemoryStrafeStatus.LegacyRouteFallback)
+                    {
+                        Assert.InRange(Math.Abs(viewYaw), 0d, tolerance);
+                        reachedFallback = true;
+                        break;
+                    }
+
+                    Assert.Equal(MovementKeys.None, step.Movement);
+                    Assert.Equal(Math.Sign(viewYaw), Math.Sign(step.MouseDeltaX));
+                    viewYaw = NormalizeDegrees(
+                        viewYaw - (step.MouseDeltaX * mouseDegreesPerCount));
+                    deliveredOffset = checked(deliveredOffset + step.MouseDeltaX);
+                    Assert.True(
+                        Math.Abs(viewYaw) < previousMagnitude,
+                        $"cadence={observationCadenceMilliseconds}; sens={sensitivity}; " +
+                        $"initial={initialMagnitude * direction:0.###}; " +
+                        $"previous={previousMagnitude:0.###}; current={viewYaw:0.###}");
+                    previousMagnitude = Math.Abs(viewYaw);
+                }
+
+                Assert.True(
+                    reachedFallback,
+                    $"cadence={observationCadenceMilliseconds}; sens={sensitivity}; " +
+                    $"initial={initialMagnitude * direction:0.###}; view={viewYaw:0.###}");
+            }
+        }
+    }
+
+    [Theory]
     [InlineData(48)]
     [InlineData(120)]
     public void PhysicalHandoff_NonExactFreshTelemetryScalesAdaptiveMouseCap(
@@ -795,7 +907,7 @@ public sealed class AdaptiveMemoryStrafeControllerTests
     }
 
     [Fact]
-    public void PhysicalHandoff_RawYawCenteredUsesLegacyFallbackDespiteFilteredYawLag()
+    public void PhysicalHandoff_RawYawResidualIsCorrectedDespiteFilteredYawLag()
     {
         var controller = CreateController(minimumSideHoldSteps: 1);
         var planned = LeftStep() with { MouseDeltaX = -8, OffsetX = -8 };
@@ -814,22 +926,65 @@ public sealed class AdaptiveMemoryStrafeControllerTests
             PredictedVelocityHeadingDegrees = 0d,
         };
 
-        Assert.False(controller.TryCorrect(
+        Assert.True(controller.TryCorrect(
             planned,
             laggingTelemetry,
             timestamp,
             deliveredCycleOffsetX: 0,
-            out _));
-        Assert.Equal(
-            AdaptiveMemoryStrafeStatus.LegacyRouteFallback,
-            controller.LastDecision.Status);
+            out var corrected));
+        Assert.Equal(MovementKeys.None, corrected.Movement);
+        Assert.True(corrected.MouseDeltaX > 0);
+        Assert.True(Math.Abs(0.25d - (corrected.MouseDeltaX * 0.022d)) < 0.25d);
+        Assert.Equal(AdaptiveMemoryStrafeStatus.Applied, controller.LastDecision.Status);
+    }
 
-        var recovered = controller.RecoverBoundedRoute(
-            planned,
-            deliveredCycleOffsetX: 0,
-            rawViewYawDegrees: 0.25d,
-            observationTimestamp: timestamp);
-        Assert.Equal(planned, recovered);
+    [Fact]
+    public void PhysicalHandoff_NewViewRouteCorrectsLaggingVelocityWithoutChangingCenterline()
+    {
+        var controller = CreateController(minimumSideHoldSteps: 1);
+        var planned = LeftStep();
+        controller.ResetForPhysicalHandoff(
+            rawRouteHeadingDegrees: 15d,
+            rawViewYawDegrees: 15d);
+        var viewYaw = 15d;
+        var deliveredOffset = 0;
+        var sawActuation = false;
+        for (var sample = 1; sample <= 64; sample++)
+        {
+            var timestamp = Timestamp + MillisecondsToTicks(sample * 4d);
+            var telemetry = ReadyTelemetry() with
+            {
+                SampleTimestamp = timestamp,
+                NowTimestamp = timestamp,
+                ViewYawDegrees = viewYaw,
+                RawViewYawDegrees = viewYaw,
+                PredictedViewYawDegrees = viewYaw,
+                VelocityHeadingDegrees = 9d,
+                PredictedVelocityHeadingDegrees = 9d,
+            };
+
+            Assert.True(controller.TryCorrect(
+                planned,
+                telemetry,
+                timestamp,
+                deliveredOffset,
+                out var corrected));
+            viewYaw = NormalizeDegrees(viewYaw - (corrected.MouseDeltaX * 0.022d));
+            deliveredOffset = checked(deliveredOffset + corrected.MouseDeltaX);
+            if (corrected.Movement != MovementKeys.None)
+            {
+                sawActuation = true;
+                break;
+            }
+        }
+
+        Assert.True(
+            sawActuation,
+            $"view={viewYaw:0.###}; status={controller.LastDecision.Status}; " +
+            $"dx={controller.LastDecision.MouseDeltaX}; " +
+            $"route={controller.LastDecision.RouteErrorDegrees:0.###}");
+        Assert.Equal(15d, controller.LastDecision.RouteHeadingDegrees);
+        Assert.Equal(-6d, controller.LastDecision.RouteErrorDegrees);
     }
 
     [Fact]
@@ -857,9 +1012,10 @@ public sealed class AdaptiveMemoryStrafeControllerTests
 
     private static AdaptiveMemoryStrafeController CreateController(
         int minimumSideHoldSteps = 3,
-        double maximumHeadingError = 60d) =>
+        double maximumHeadingError = 60d,
+        double sensitivity = 1d) =>
         new(
-            sensitivity: 1d,
+            sensitivity,
             stepInterval: TimeSpan.FromMilliseconds(4),
             maximumMouseStep: 64,
             maximumYawDegreesPerSecond: 48d,

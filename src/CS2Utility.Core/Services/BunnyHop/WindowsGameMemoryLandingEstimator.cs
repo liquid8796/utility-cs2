@@ -1255,7 +1255,9 @@ internal static class CoherentPawnStateReader
             hasGroundSurface: hasGroundSurface,
             hasStamina: hasValidStamina,
             hasTickTelemetry: hasTickTelemetry,
-            hasOldOrigin: hasOldOrigin);
+            hasOldOrigin: hasOldOrigin,
+            oldOriginX: hasOldOrigin ? pawn.OldOriginX : 0d,
+            oldOriginY: hasOldOrigin ? pawn.OldOriginY : 0d);
         return true;
     }
 

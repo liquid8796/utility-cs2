@@ -87,6 +87,19 @@ public sealed class ServiceRegistrationTests
     }
 
     [Fact]
+    public void MapObstacleEstimator_IsReadOnlySingletonAndDisposable()
+    {
+        using var provider = BuildProvider();
+
+        var first = provider.GetRequiredService<IMapObstacleEstimator>();
+        var second = provider.GetRequiredService<IMapObstacleEstimator>();
+
+        Assert.Same(first, second);
+        Assert.IsType<WindowsMapObstacleEstimator>(first);
+        Assert.IsAssignableFrom<IDisposable>(first);
+    }
+
+    [Fact]
     public void BunnyHopOverlay_IsSingletonAndOwnedByTheContainer()
     {
         using var provider = BuildProvider();

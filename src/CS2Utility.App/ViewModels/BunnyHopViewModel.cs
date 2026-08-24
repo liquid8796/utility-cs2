@@ -117,7 +117,7 @@ public partial class BunnyHopViewModel : ObservableObject
     private bool _autoStrafeEnabled;
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(PhaseDetail), nameof(StraightComboStatus), nameof(StraightComboMouseSteeringHint), nameof(CanConfigureStraightComboMouseSteering), nameof(CanConfigureStraightComboControl))]
+    [NotifyPropertyChangedFor(nameof(PhaseDetail), nameof(StraightComboStatus), nameof(StraightComboMouseSteeringHint), nameof(CanConfigureStraightComboMouseSteering), nameof(CanConfigureStraightComboControl), nameof(CanConfigureTerrainAvoidance), nameof(EffectiveSideObstacleAvoidanceEnabled), nameof(EffectiveLowHeadroomAvoidanceEnabled), nameof(SideObstacleAvoidanceStatus), nameof(LowHeadroomAvoidanceStatus))]
     [NotifyCanExecuteChangedFor(nameof(StartCommand))]
     private bool _autoStraightComboEnabled;
 
@@ -144,14 +144,22 @@ public partial class BunnyHopViewModel : ObservableObject
     private bool _straightComboSensitivityConfirmed;
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(PhaseDetail), nameof(VisualLandingStatus))]
+    [NotifyPropertyChangedFor(nameof(PhaseDetail), nameof(VisualLandingStatus), nameof(ShowTerrainAvoidanceOptions), nameof(CanConfigureTerrainAvoidance), nameof(EffectiveSideObstacleAvoidanceEnabled), nameof(EffectiveLowHeadroomAvoidanceEnabled), nameof(SideObstacleAvoidanceStatus), nameof(LowHeadroomAvoidanceStatus))]
     private bool _visualLandingEstimateEnabled;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(EffectiveSideObstacleAvoidanceEnabled), nameof(SideObstacleAvoidanceStatus))]
+    private bool _sideObstacleAvoidanceEnabled;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(EffectiveLowHeadroomAvoidanceEnabled), nameof(LowHeadroomAvoidanceStatus))]
+    private bool _lowHeadroomAvoidanceEnabled;
 
     [ObservableProperty]
     private bool _bunnyHopOverlayEnabled;
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(IsIdle), nameof(PhaseText), nameof(PhaseDetail), nameof(CanConfigureStraightComboMouseSteering), nameof(CanConfigureStraightComboControl))]
+    [NotifyPropertyChangedFor(nameof(IsIdle), nameof(PhaseText), nameof(PhaseDetail), nameof(CanConfigureStraightComboMouseSteering), nameof(CanConfigureStraightComboControl), nameof(CanConfigureTerrainAvoidance), nameof(SideObstacleAvoidanceStatus), nameof(LowHeadroomAvoidanceStatus))]
     [NotifyCanExecuteChangedFor(nameof(StartCommand), nameof(StopCommand))]
     private bool _isRunning;
 
@@ -261,6 +269,46 @@ public partial class BunnyHopViewModel : ObservableObject
     private int? _memoryCommandTick;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(SideObstacleAvoidanceStatus), nameof(LowHeadroomAvoidanceStatus))]
+    private bool _isMapGeometrySupported;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(SideObstacleAvoidanceStatus), nameof(LowHeadroomAvoidanceStatus))]
+    private bool _isMapGeometryValid;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(SideObstacleAvoidanceStatus), nameof(LowHeadroomAvoidanceStatus))]
+    private string _mapGeometryDiagnosticCode = string.Empty;
+
+    [ObservableProperty]
+    private string _currentMapName = string.Empty;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(SideObstacleAvoidanceStatus))]
+    private double _leftObstacleClearance;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(SideObstacleAvoidanceStatus))]
+    private double _rightObstacleClearance;
+
+    [ObservableProperty]
+    private double _forwardObstacleClearance;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(LowHeadroomAvoidanceStatus))]
+    private double _overheadObstacleClearance;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(SideObstacleAvoidanceStatus))]
+    private SideObstacleAvoidanceState _sideObstacleAvoidanceState =
+        SideObstacleAvoidanceState.WaitingForGeometry;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(LowHeadroomAvoidanceStatus))]
+    private LowHeadroomAvoidanceState _lowHeadroomAvoidanceState =
+        LowHeadroomAvoidanceState.WaitingForGeometry;
+
+    [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(VisualLandingStatus))]
     private VisualLandingState _visualLandingState;
 
@@ -317,6 +365,108 @@ public partial class BunnyHopViewModel : ObservableObject
     public bool CanConfigureStraightComboMouseSteering => IsIdle && AutoStraightComboEnabled;
 
     public bool CanConfigureStraightComboControl => IsIdle && AutoStraightComboEnabled;
+
+    public bool ShowTerrainAvoidanceOptions => VisualLandingEstimateEnabled;
+
+    public bool CanConfigureTerrainAvoidance =>
+        IsIdle && AutoStraightComboEnabled && VisualLandingEstimateEnabled;
+
+    public bool EffectiveSideObstacleAvoidanceEnabled =>
+        AutoStraightComboEnabled && VisualLandingEstimateEnabled && SideObstacleAvoidanceEnabled;
+
+    public bool EffectiveLowHeadroomAvoidanceEnabled =>
+        AutoStraightComboEnabled && VisualLandingEstimateEnabled && LowHeadroomAvoidanceEnabled;
+
+    public string SideObstacleAvoidanceStatus => !SideObstacleAvoidanceEnabled
+        ? "Đang tắt"
+        : !VisualLandingEstimateEnabled
+            ? "Cần bật quan sát địa hình qua memory game"
+            : !AutoStraightComboEnabled
+                ? "Cần bật Auto Combo · chưa điều khiển A/D + mouse"
+                : !IsRunning
+                    ? "READ WAIT · chờ bắt đầu phiên"
+                    : FormatSideObstacleAvoidanceStatus();
+
+    public string LowHeadroomAvoidanceStatus => !LowHeadroomAvoidanceEnabled
+        ? "Đang tắt"
+        : !VisualLandingEstimateEnabled
+            ? "Cần bật quan sát địa hình qua memory game"
+            : !AutoStraightComboEnabled
+                ? "Cần bật Auto Combo · chưa điều khiển A/D + mouse"
+                : !IsRunning
+                    ? "READ WAIT · chờ bắt đầu phiên"
+                    : FormatLowHeadroomAvoidanceStatus();
+
+    private string FormatSideObstacleAvoidanceStatus()
+    {
+        if (SideObstacleAvoidanceState == SideObstacleAvoidanceState.Unsupported)
+        {
+            return "UNSUPPORTED · không có geometry map";
+        }
+
+        if (SideObstacleAvoidanceState == SideObstacleAvoidanceState.Stale)
+        {
+            return "STALE · READ WAIT";
+        }
+
+        if (!IsMapGeometryValid ||
+            SideObstacleAvoidanceState is SideObstacleAvoidanceState.Disabled or
+                SideObstacleAvoidanceState.WaitingForGeometry)
+        {
+            return FormatGeometryWaitStatus();
+        }
+
+        return SideObstacleAvoidanceState switch
+        {
+            SideObstacleAvoidanceState.Clear =>
+                $"CLEAR · L {FormatClearance(LeftObstacleClearance)} · R {FormatClearance(RightObstacleClearance)}",
+            SideObstacleAvoidanceState.AvoidingLeft => "AVOID L · đang né sang trái",
+            SideObstacleAvoidanceState.AvoidingRight => "AVOID R · đang né sang phải",
+            SideObstacleAvoidanceState.Blocked => "BLOCKED · giữ neutral an toàn",
+            _ => FormatGeometryWaitStatus(),
+        };
+    }
+
+    private string FormatLowHeadroomAvoidanceStatus()
+    {
+        if (LowHeadroomAvoidanceState == LowHeadroomAvoidanceState.Unsupported)
+        {
+            return "UNSUPPORTED · không có geometry map";
+        }
+
+        if (LowHeadroomAvoidanceState == LowHeadroomAvoidanceState.Stale)
+        {
+            return "STALE · READ WAIT";
+        }
+
+        if (!IsMapGeometryValid ||
+            LowHeadroomAvoidanceState is LowHeadroomAvoidanceState.Disabled or
+                LowHeadroomAvoidanceState.WaitingForGeometry)
+        {
+            return FormatGeometryWaitStatus();
+        }
+
+        return LowHeadroomAvoidanceState switch
+        {
+            LowHeadroomAvoidanceState.Clear =>
+                $"CLEAR · HEAD {FormatClearance(OverheadObstacleClearance)}",
+            LowHeadroomAvoidanceState.AvoidingLeft => "LOW HEADROOM · né trái",
+            LowHeadroomAvoidanceState.AvoidingRight => "LOW HEADROOM · né phải",
+            LowHeadroomAvoidanceState.HoldingJump => "LOW HEADROOM · tạm ngắt nhịp Space",
+            _ => FormatGeometryWaitStatus(),
+        };
+    }
+
+    private string FormatGeometryWaitStatus()
+    {
+        var diagnostic = string.IsNullOrWhiteSpace(MapGeometryDiagnosticCode)
+            ? string.Empty
+            : $" · {MapGeometryDiagnosticCode.Trim().ToUpperInvariant()}";
+        return $"READ WAIT{diagnostic}";
+    }
+
+    private static string FormatClearance(double clearance) =>
+        double.IsFinite(clearance) && clearance >= 0d ? $"{clearance:0} u" : "—";
 
     public string StraightComboMouseSteeringHint => !AutoStraightComboEnabled
         ? "Bật auto combo để dùng chế độ rẽ theo chuột vật lý."
@@ -489,7 +639,15 @@ public partial class BunnyHopViewModel : ObservableObject
         {
             AutoStrafeEnabled = false;
         }
+
+        PublishOverlay();
     }
+
+    partial void OnVisualLandingEstimateEnabledChanged(bool value) => PublishOverlay();
+
+    partial void OnSideObstacleAvoidanceEnabledChanged(bool value) => PublishOverlay();
+
+    partial void OnLowHeadroomAvoidanceEnabledChanged(bool value) => PublishOverlay();
 
     partial void OnStraightComboSensitivityChanging(double value)
     {
@@ -568,6 +726,8 @@ public partial class BunnyHopViewModel : ObservableObject
             StraightComboMaximumYawDegreesPerSecond = SelectedStraightComboProfile.MaximumYawDegreesPerSecond,
             StraightComboResumeDelay = TimeSpan.FromMilliseconds(16),
             UseVisualLandingEstimate = VisualLandingEstimateEnabled,
+            UseSideObstacleAvoidance = EffectiveSideObstacleAvoidanceEnabled,
+            UseLowHeadroomAvoidance = EffectiveLowHeadroomAvoidanceEnabled,
         };
 
         _cancellation = new CancellationTokenSource();
@@ -600,6 +760,20 @@ public partial class BunnyHopViewModel : ObservableObject
         MemoryGroundSlopeDegrees = null;
         MemorySurfaceFriction = null;
         MemoryCommandTick = null;
+        IsMapGeometrySupported = false;
+        IsMapGeometryValid = false;
+        MapGeometryDiagnosticCode = string.Empty;
+        CurrentMapName = string.Empty;
+        LeftObstacleClearance = 0d;
+        RightObstacleClearance = 0d;
+        ForwardObstacleClearance = 0d;
+        OverheadObstacleClearance = 0d;
+        SideObstacleAvoidanceState = EffectiveSideObstacleAvoidanceEnabled
+            ? SideObstacleAvoidanceState.WaitingForGeometry
+            : SideObstacleAvoidanceState.Disabled;
+        LowHeadroomAvoidanceState = EffectiveLowHeadroomAvoidanceEnabled
+            ? LowHeadroomAvoidanceState.WaitingForGeometry
+            : LowHeadroomAvoidanceState.Disabled;
         VisualLandingState = VisualLandingState.Unknown;
         VisualConfidence = 0;
         IsVisualLandingSupported = true;
@@ -687,6 +861,16 @@ public partial class BunnyHopViewModel : ObservableObject
         MemoryGroundSlopeDegrees = update.MemoryGroundSlopeDegrees;
         MemorySurfaceFriction = update.MemorySurfaceFriction;
         MemoryCommandTick = update.MemoryCommandTick;
+        IsMapGeometrySupported = update.IsMapGeometrySupported;
+        IsMapGeometryValid = update.IsMapGeometryValid;
+        MapGeometryDiagnosticCode = update.MapGeometryDiagnosticCode;
+        CurrentMapName = update.CurrentMapName;
+        LeftObstacleClearance = update.LeftObstacleClearance;
+        RightObstacleClearance = update.RightObstacleClearance;
+        ForwardObstacleClearance = update.ForwardObstacleClearance;
+        OverheadObstacleClearance = update.OverheadObstacleClearance;
+        SideObstacleAvoidanceState = update.SideObstacleAvoidanceState;
+        LowHeadroomAvoidanceState = update.LowHeadroomAvoidanceState;
         VisualLandingState = update.VisualLandingState;
         VisualConfidence = update.VisualConfidence;
         IsVisualLandingSupported = update.IsVisualLandingSupported;
@@ -721,6 +905,18 @@ public partial class BunnyHopViewModel : ObservableObject
         AutoComboSensitivity = StraightComboSensitivity,
         PhysicalSteeringEnabled = AutoStraightComboEnabled && StraightComboMouseSteeringEnabled,
         LandingObservationEnabled = VisualLandingEstimateEnabled,
+        SideObstacleAvoidanceEnabled = EffectiveSideObstacleAvoidanceEnabled,
+        LowHeadroomAvoidanceEnabled = EffectiveLowHeadroomAvoidanceEnabled,
+        IsMapGeometrySupported = IsMapGeometrySupported,
+        IsMapGeometryValid = IsMapGeometryValid,
+        MapGeometryDiagnosticCode = MapGeometryDiagnosticCode,
+        CurrentMapName = CurrentMapName,
+        LeftObstacleClearance = LeftObstacleClearance,
+        RightObstacleClearance = RightObstacleClearance,
+        ForwardObstacleClearance = ForwardObstacleClearance,
+        OverheadObstacleClearance = OverheadObstacleClearance,
+        SideObstacleAvoidanceState = SideObstacleAvoidanceState,
+        LowHeadroomAvoidanceState = LowHeadroomAvoidanceState,
         IsVisualLandingSupported = IsVisualLandingSupported,
         IsVisualLandingSignalValid = IsVisualLandingSignalValid,
         VisualLandingState = VisualLandingState,

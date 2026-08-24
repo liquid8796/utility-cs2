@@ -27,6 +27,7 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
     private readonly IStraightComboInputSender _straightComboSender;
     private readonly IMouseDeltaSource _mouseDeltaSource;
     private readonly IVisualLandingEstimator _visualLandingEstimator;
+    private readonly IMapObstacleEstimator _mapObstacleEstimator;
     private int _sessionActive;
     private long _landingAnalysisGeneration;
 
@@ -35,7 +36,8 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
         IJumpInputSender jumpSender,
         IMovementInputSender movementSender,
         IMouseDeltaSource mouseDeltaSource,
-        IVisualLandingEstimator visualLandingEstimator)
+        IVisualLandingEstimator visualLandingEstimator,
+        IMapObstacleEstimator mapObstacleEstimator)
     {
         _inputState = inputState;
         _jumpSender = jumpSender;
@@ -44,6 +46,24 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
                                new UnsupportedStraightComboInputSender(movementSender);
         _mouseDeltaSource = mouseDeltaSource;
         _visualLandingEstimator = visualLandingEstimator;
+        _mapObstacleEstimator = mapObstacleEstimator;
+    }
+
+    /// <summary>Constructor tương thích cho consumer chưa dùng geometry map.</summary>
+    public BunnyHopEngine(
+        IBunnyHopInputState inputState,
+        IJumpInputSender jumpSender,
+        IMovementInputSender movementSender,
+        IMouseDeltaSource mouseDeltaSource,
+        IVisualLandingEstimator visualLandingEstimator)
+        : this(
+            inputState,
+            jumpSender,
+            movementSender,
+            mouseDeltaSource,
+            visualLandingEstimator,
+            NullMapObstacleEstimator.Instance)
+    {
     }
 
     /// <summary>Constructor tương thích cho consumer chỉ cần nhịp Space.</summary>
@@ -53,7 +73,8 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
             jumpSender,
             NullMovementInputSender.Instance,
             NullMouseDeltaSource.Instance,
-            NullVisualLandingEstimator.Instance)
+            NullVisualLandingEstimator.Instance,
+            NullMapObstacleEstimator.Instance)
     {
     }
 
@@ -107,6 +128,7 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
         var usesGameMemory = options.UseVisualLandingEstimate ||
                              (options.StrafeMode == BunnyHopStrafeMode.AutomaticStraightLine &&
                               options.StraightComboControlMode == StraightComboControlMode.MemoryFeedback);
+        var usesMapGeometry = options.UseSideObstacleAvoidance || options.UseLowHeadroomAvoidance;
 
         using IInputTickScheduler tickScheduler = new WindowsHighResolutionTickScheduler();
         var clock = Stopwatch.StartNew();
@@ -146,9 +168,13 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
             options.StraightComboMaximumMouseStep,
             options.StraightComboMaximumYawDegreesPerSecond,
             options.MaximumVisualAge);
+        var mapObstacleFilter = new MapObstacleObservationFilter(options.MaximumVisualAge);
+        var mapObstacleController = new MapObstacleAvoidanceController();
         var physicalSteeringIntent = new PhysicalSteeringIntentFilter();
         var filteredMemoryTelemetry = default(FilteredGameMovementTelemetry);
         var adaptiveMemoryDecision = default(AdaptiveMemoryStrafeDecision);
+        var filteredMapObstacleObservation = default(FilteredMapObstacleObservation);
+        var mapObstacleDecision = default(MapObstacleAvoidanceDecision);
         var syntheticMouseOffsetX = 0;
         var isMemoryFeedbackActive = false;
         var lastProcessedMemoryObservationTimestamp = 0L;
@@ -157,13 +183,17 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
         var pendingPhysicalHandoffAfterCommandTick = -1;
         var lastLandingSyncTimestamp = 0L;
         var visualGeneration = Interlocked.Increment(ref _landingAnalysisGeneration);
-        Task<(long Generation, VisualLandingObservation Observation)>? visualAnalysisTask = null;
+        Task<MemoryAnalysisResult>? visualAnalysisTask = null;
         CancellationTokenSource? visualAnalysisCancellation = null;
         var visualObservation = VisualLandingObservation.Unknown(
             Stopwatch.GetTimestamp(),
             isSupported: true,
             isValid: false,
             "disabled");
+        var mapObstacleObservation = MapObstacleObservation.Unknown(
+            Stopwatch.GetTimestamp(),
+            isSupported: true,
+            diagnosticCode: usesMapGeometry ? "geometry-wait" : "disabled");
         var lastReportedMovementKeys = MovementKeys.None;
         var lastReportedForwardKeyDown = false;
         var lastReportedVisualState = VisualLandingState.Unknown;
@@ -175,6 +205,9 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
         var lastReportedMemoryFeedbackActive = false;
         var lastReportedMemoryTelemetryValid = false;
         var lastReportedMemoryFeedbackState = MemoryFeedbackState.Disabled;
+        var lastReportedMapGeometryValid = false;
+        var lastReportedSideObstacleState = SideObstacleAvoidanceState.Disabled;
+        var lastReportedLowHeadroomState = LowHeadroomAvoidanceState.Disabled;
 
         try
         {
@@ -338,6 +371,7 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
                         visualAnalysisCancellation?.Cancel();
                         visualGeneration = Interlocked.Increment(ref _landingAnalysisGeneration);
                         _visualLandingEstimator.Reset(visualGeneration);
+                        _mapObstacleEstimator.Reset(visualGeneration);
                     }
 
                     movementKeys = MovementKeys.None;
@@ -346,6 +380,10 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
                         isSupported: visualObservation.IsSupported,
                         isValid: false,
                         "inactive");
+                    mapObstacleObservation = MapObstacleObservation.Unknown(
+                        Stopwatch.GetTimestamp(),
+                        isSupported: true,
+                        diagnosticCode: "inactive");
                     nextJumpAt = now;
                     nextVisualSampleAt = now;
                     lastStrafeMotionAt = now;
@@ -354,8 +392,12 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
                     straightComboPlanner.RebaseAtCurrentView();
                     memoryTelemetryFilter.ResetForSession();
                     adaptiveMemoryController.Reset();
+                    mapObstacleFilter.Reset();
+                    mapObstacleController.Reset();
                     filteredMemoryTelemetry = default;
                     adaptiveMemoryDecision = default;
+                    filteredMapObstacleObservation = default;
+                    mapObstacleDecision = default;
                     syntheticMouseOffsetX = 0;
                     isMemoryFeedbackActive = false;
                     lastProcessedMemoryObservationTimestamp = 0;
@@ -372,6 +414,7 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
                         _mouseDeltaSource.Clear();
                         visualGeneration = Interlocked.Increment(ref _landingAnalysisGeneration);
                         _visualLandingEstimator.Reset(visualGeneration);
+                        _mapObstacleEstimator.Reset(visualGeneration);
                         nextJumpAt = now;
                         nextVisualSampleAt = now;
                         lastStrafeMotionAt = now;
@@ -379,8 +422,12 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
                         straightComboPlanner.RebaseAtCurrentView();
                         memoryTelemetryFilter.ResetForSession();
                         adaptiveMemoryController.Reset();
+                        mapObstacleFilter.Reset();
+                        mapObstacleController.Reset();
                         filteredMemoryTelemetry = default;
                         adaptiveMemoryDecision = default;
+                        filteredMapObstacleObservation = default;
+                        mapObstacleDecision = default;
                         syntheticMouseOffsetX = 0;
                         isMemoryFeedbackActive = false;
                         lastProcessedMemoryObservationTimestamp = 0;
@@ -404,6 +451,7 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
                         if (completed.Generation == visualGeneration)
                         {
                             visualObservation = completed.Observation;
+                            mapObstacleObservation = completed.MapObstacleObservation;
 
                             if (options.StraightComboControlMode == StraightComboControlMode.MemoryFeedback &&
                                 options.StrafeMode == BunnyHopStrafeMode.AutomaticStraightLine &&
@@ -450,6 +498,13 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
                             "stale-observation");
                     }
 
+                    if (usesMapGeometry)
+                    {
+                        filteredMapObstacleObservation = mapObstacleFilter.Observe(
+                            mapObstacleObservation,
+                            Stopwatch.GetTimestamp());
+                    }
+
                     if (usesGameMemory &&
                         visualAnalysisTask is null &&
                         now >= nextVisualSampleAt)
@@ -458,7 +513,10 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
                         visualAnalysisCancellation = new CancellationTokenSource();
                         var analysisCancellation = visualAnalysisCancellation.Token;
                         visualAnalysisTask = Task.Run(
-                            () => AnalyzeLanding(scheduledGeneration, analysisCancellation),
+                            () => AnalyzeLanding(
+                                scheduledGeneration,
+                                usesMapGeometry,
+                                analysisCancellation),
                             analysisCancellation);
                         nextVisualSampleAt = now + LandingSampleInterval;
                     }
@@ -504,10 +562,13 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
                             straightComboPlanner,
                             memoryTelemetryFilter,
                             adaptiveMemoryController,
+                            mapObstacleController,
                             physicalSteeringIntent,
                             visualObservation,
+                            filteredMapObstacleObservation,
                             ref filteredMemoryTelemetry,
                             ref adaptiveMemoryDecision,
+                            ref mapObstacleDecision,
                             ref straightComboPhase,
                             ref straightComboCycleCount,
                             ref syntheticMouseOffsetX,
@@ -537,7 +598,7 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
                         break;
                     }
 
-                    if (now >= nextJumpAt)
+                    if (now >= nextJumpAt && !mapObstacleDecision.SuppressJump)
                     {
                         if (!_jumpSender.TryPulseJump())
                         {
@@ -591,7 +652,10 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
                                              requiresStraightComboRearm != lastReportedRequiresStraightComboRearm ||
                                              isMemoryFeedbackActive != lastReportedMemoryFeedbackActive ||
                                              memoryTelemetryValid != lastReportedMemoryTelemetryValid ||
-                                             memoryFeedbackState != lastReportedMemoryFeedbackState;
+                                             memoryFeedbackState != lastReportedMemoryFeedbackState ||
+                                             filteredMapObstacleObservation.IsReady != lastReportedMapGeometryValid ||
+                                             mapObstacleDecision.SideState != lastReportedSideObstacleState ||
+                                             mapObstacleDecision.LowHeadroomState != lastReportedLowHeadroomState;
                 var movementUpdateDue = movementStateChanged && now >= nextLiveProgressAt;
                 if (phase != lastPhase || urgentLiveStateChanged || movementUpdateDue || now >= nextProgressAt)
                 {
@@ -614,7 +678,10 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
                         options.StraightComboControlMode,
                         isMemoryFeedbackActive,
                         filteredMemoryTelemetry,
-                        adaptiveMemoryDecision);
+                        adaptiveMemoryDecision,
+                        mapObstacleObservation,
+                        filteredMapObstacleObservation,
+                        mapObstacleDecision);
                     lastPhase = phase;
                     lastReportedMovementKeys = movementKeys;
                     lastReportedForwardKeyDown = isForwardKeyDown;
@@ -627,6 +694,9 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
                     lastReportedMemoryFeedbackActive = isMemoryFeedbackActive;
                     lastReportedMemoryTelemetryValid = memoryTelemetryValid;
                     lastReportedMemoryFeedbackState = memoryFeedbackState;
+                    lastReportedMapGeometryValid = filteredMapObstacleObservation.IsReady;
+                    lastReportedSideObstacleState = mapObstacleDecision.SideState;
+                    lastReportedLowHeadroomState = mapObstacleDecision.LowHeadroomState;
                     nextProgressAt = now + options.ProgressInterval;
                     nextLiveProgressAt = now + MinimumLiveProgressInterval;
                 }
@@ -650,6 +720,7 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
             visualAnalysisCancellation?.Cancel();
             visualGeneration = Interlocked.Increment(ref _landingAnalysisGeneration);
             _visualLandingEstimator.Reset(visualGeneration);
+            _mapObstacleEstimator.Reset(visualGeneration);
 
             if (visualAnalysisTask is not null)
             {
@@ -664,6 +735,7 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
             }
 
             _visualLandingEstimator.Reset(visualGeneration);
+            _mapObstacleEstimator.Reset(visualGeneration);
             visualAnalysisCancellation?.Dispose();
         }
 
@@ -757,10 +829,13 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
         MomentumStrafePlanner planner,
         GameMovementTelemetryFilter memoryTelemetryFilter,
         AdaptiveMemoryStrafeController adaptiveMemoryController,
+        MapObstacleAvoidanceController mapObstacleController,
         PhysicalSteeringIntentFilter physicalSteeringIntent,
         VisualLandingObservation memoryObservation,
+        in FilteredMapObstacleObservation filteredMapObstacleObservation,
         ref FilteredGameMovementTelemetry filteredMemoryTelemetry,
         ref AdaptiveMemoryStrafeDecision adaptiveMemoryDecision,
+        ref MapObstacleAvoidanceDecision mapObstacleDecision,
         ref StraightComboPhase phase,
         ref long cycleCount,
         ref int syntheticMouseOffsetX,
@@ -781,8 +856,10 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
             planner.RebaseAtCurrentView();
             memoryTelemetryFilter.Reset();
             adaptiveMemoryController.Reset();
+            mapObstacleController.Reset();
             filteredMemoryTelemetry = default;
             adaptiveMemoryDecision = default;
+            mapObstacleDecision = default;
             syntheticMouseOffsetX = 0;
             isMemoryFeedbackActive = false;
             lastProcessedMemoryObservationTimestamp = 0;
@@ -803,8 +880,10 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
             planner.RebaseAtCurrentView();
             memoryTelemetryFilter.Reset();
             adaptiveMemoryController.Reset();
+            mapObstacleController.Reset();
             filteredMemoryTelemetry = default;
             adaptiveMemoryDecision = default;
+            mapObstacleDecision = default;
             syntheticMouseOffsetX = 0;
             isMemoryFeedbackActive = false;
             lastProcessedMemoryObservationTimestamp = 0;
@@ -827,6 +906,7 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
         // packet. Keep a monotonic watermark even for net-zero/reversal batches.
         var physicalDelta = default(MouseDelta);
         var hasFreshPhysicalDelta = false;
+        var hasFreshHardwarePacket = false;
         var physicalDirection = MovementKeys.None;
         if (options.StraightComboMouseSteeringEnabled)
         {
@@ -875,6 +955,7 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
             hasFreshPhysicalDelta = IsFreshMouseDelta(
                 physicalDelta,
                 options.StrafeReleaseDelay);
+            hasFreshHardwarePacket = hasHardwarePacket && hasFreshPhysicalDelta;
             var horizontalIntentX = physicalDelta.HorizontalIntentX;
             if (!usesAdaptiveMemory)
             {
@@ -906,9 +987,9 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
             memoryObservation.MovementTelemetry is { } movementTelemetry &&
             memoryObservation.Timestamp != lastProcessedMemoryObservationTimestamp)
         {
-            // Handoff chỉ được khóa bằng snapshot đọc SAU raw packet cuối. Khi tốc
-            // độ đủ lớn, velocity heading là trajectory thật cần tiếp tục; view yaw
-            // lúc vừa air-strafe thường còn là lead angle và không phải đường thẳng.
+            // Handoff chỉ được khóa bằng snapshot đọc SAU raw packet cuối. Raw view
+            // yaw là hướng mới user vừa đặt; velocity heading được giữ như sai số
+            // course ban đầu để controller kéo trajectory vào centerline đó.
             if (physicalDirection == MovementKeys.None &&
                 pendingPhysicalHandoffAfterTimestamp > 0 &&
                 CanAcceptPhysicalHandoffObservation(
@@ -975,6 +1056,31 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
             isMemoryFeedbackActive = false;
         }
 
+        var obstacleHorizontalSpeed = memoryObservation.HasMovementTelemetry
+            ? memoryObservation.HorizontalSpeed
+            : filteredMemoryTelemetry.SampleTimestamp > 0
+                ? filteredMemoryTelemetry.HorizontalSpeed
+                : 0d;
+        // Geometry is only an advisory observer while a real raw-input packet owns
+        // this engine tick, and throughout the neutral physical-handoff window. In
+        // particular, a below-dead-zone packet must not let the geometry controller
+        // inject an A/D + mouse step, and a pending memory route anchor must never
+        // sample yaw that geometry changed after the user's final packet.
+        var blocksMapObstacleActuation = hasFreshHardwarePacket ||
+                                         IsPhysicalSteeringPhase(phase) ||
+                                         phase == StraightComboPhase.ResumingAutomatic ||
+                                         isWaitingForPhysicalHandoffAnchor;
+        if (physicalDirection != MovementKeys.None || blocksMapObstacleActuation)
+        {
+            mapObstacleDecision = mapObstacleController.Decide(
+                planner.PeekNextStep(),
+                filteredMapObstacleObservation,
+                obstacleHorizontalSpeed,
+                physicalOverride: true,
+                options.UseSideObstacleAvoidance,
+                options.UseLowHeadroomAvoidance);
+        }
+
         // Raw mouse vẫn có ưu tiên tuyệt đối về actuation sau khi qua hand-off fence.
         if (options.StraightComboMouseSteeringEnabled)
         {
@@ -989,6 +1095,14 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
                     // trở thành mốc 0 mới để tránh cú snap khi giành quyền điều khiển.
                     planner.RebaseAtCurrentView();
                     adaptiveMemoryController.Reset();
+                    // A real directional takeover establishes its own route baseline,
+                    // so any earlier geometry-owned offset is already accounted for.
+                    // Clear that controller state to avoid a redundant rebase edge
+                    // after the user releases the mouse again.
+                    mapObstacleController.Reset();
+                    // Keep the physical-override decision for this one engine tick.
+                    // It owns neither A/D nor mouse, but its low-headroom Space guard
+                    // must survive the controller-state reset at first takeover.
                     adaptiveMemoryDecision = default;
                     syntheticMouseOffsetX = 0;
                     isMemoryFeedbackActive = false;
@@ -1019,7 +1133,7 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
                     // EMA/tick cadence đúng lúc trao quyền. Controller transient và
                     // read-window fence đủ để một snapshot cũ không thể trở thành
                     // route; giữ filter warm tránh chuỗi WARMING-UP/STALE vô hạn.
-                    planner.RebaseAtCurrentView();
+                    planner.RebaseAfterPhysicalSteering(lastPhysicalDirection);
                     adaptiveMemoryController.ResetForPendingPhysicalHandoff();
                     pendingPhysicalHandoffAfterTimestamp = Math.Max(1, lastPhysicalMouseTimestamp);
                     pendingPhysicalHandoffAfterCommandTick = ResolveCommandTickFence(
@@ -1063,18 +1177,51 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
             isMemoryFeedbackActive = false;
         }
 
+        var step = planner.PeekNextStep();
+        if (!blocksMapObstacleActuation)
+        {
+            mapObstacleDecision = mapObstacleController.Decide(
+                step,
+                filteredMapObstacleObservation,
+                obstacleHorizontalSpeed,
+                physicalOverride: false,
+                options.UseSideObstacleAvoidance,
+                options.UseLowHeadroomAvoidance);
+        }
+        var mapAvoidanceOwnsActuation = mapObstacleDecision.OwnsActuation;
+        if (mapObstacleDecision.RequiresPlannerRebase)
+        {
+            // Geometry đã lái camera ra khỏi cycle nominal. Nhận raw view hiện tại
+            // làm baseline mới trước khi trả quyền cho planner/adaptive; decision
+            // one-shot này vẫn phát neutral nên không có cú snap bù offset cũ.
+            planner.RebaseAtCurrentView();
+            adaptiveMemoryController.Reset();
+            adaptiveMemoryDecision = default;
+            syntheticMouseOffsetX = 0;
+            isMemoryFeedbackActive = false;
+            pendingPhysicalHandoffAfterTimestamp = 0;
+            pendingPhysicalHandoffAfterCommandTick = -1;
+        }
+
         if (usesAdaptiveMemory &&
             controllerTelemetry.Phase is GameMovementTelemetryPhase.GroundContact or
-                GameMovementTelemetryPhase.Grounded)
+                GameMovementTelemetryPhase.Grounded &&
+            !mapAvoidanceOwnsActuation)
         {
-            // Ground dwell không được consume planner step. Trước đây nextMouseAt
-            // bị kéo về now mỗi poll 2 ms nên planner chạy nhanh gấp đôi khi đứng
-            // đất, làm side sau landing phụ thuộc dwell time và tạo bias trái/phải.
+            // Ground dwell không được consume planner step. Geometry protection
+            // vẫn được tính trước nhánh này để low-headroom có thể giữ Space ngay
+            // tại mép cửa và một lane né đang latch không bị cắt giữa chừng.
             return TrySetMovement(MovementKeys.None, ref movementKeys);
         }
 
-        var step = planner.PeekNextStep();
-        if (usesAdaptiveMemory &&
+        if (mapAvoidanceOwnsActuation)
+        {
+            step = mapObstacleDecision.AdjustedStep;
+            adaptiveMemoryController.ResetForTelemetryGap();
+            adaptiveMemoryDecision = default;
+            isMemoryFeedbackActive = false;
+        }
+        else if (usesAdaptiveMemory &&
             adaptiveMemoryController.TryCorrect(
                 step,
                 controllerTelemetry,
@@ -1109,10 +1256,11 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
         }
 
         adaptiveMemoryDecision = adaptiveMemoryController.LastDecision;
-        var freezePlanner = usesAdaptiveMemory &&
-                            ShouldFreezeAdaptivePlanner(
-                                adaptiveMemoryDecision.Status,
-                                step.Movement);
+        var freezePlanner = mapObstacleDecision.PreventsPlannerConsumption ||
+                            (usesAdaptiveMemory &&
+                             ShouldFreezeAdaptivePlanner(
+                                 adaptiveMemoryDecision.Status,
+                                 step.Movement));
 
         var accepted = step.MouseDeltaX == 0
             ? TrySetMovement(step.Movement, ref movementKeys)
@@ -1186,24 +1334,11 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
         return age >= TimeSpan.Zero && age <= maximumAge;
     }
 
-    private static bool TryResolvePhysicalHandoffRoute(
+    internal static bool TryResolvePhysicalHandoffRoute(
         in GameMovementTelemetry telemetry,
         out double routeHeadingDegrees)
     {
-        routeHeadingDegrees = 0d;
-        if (!double.IsFinite(telemetry.ViewYawDegrees) ||
-            !double.IsFinite(telemetry.VelocityX) ||
-            !double.IsFinite(telemetry.VelocityY))
-        {
-            return false;
-        }
-
-        var horizontalSpeed = Math.Sqrt(
-            (telemetry.VelocityX * telemetry.VelocityX) +
-            (telemetry.VelocityY * telemetry.VelocityY));
-        routeHeadingDegrees = horizontalSpeed >= 80d
-            ? Math.Atan2(telemetry.VelocityY, telemetry.VelocityX) * (180d / Math.PI)
-            : telemetry.ViewYawDegrees;
+        routeHeadingDegrees = telemetry.ViewYawDegrees;
         return double.IsFinite(routeHeadingDegrees);
     }
 
@@ -1403,8 +1538,8 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
         return MemoryFeedbackState.SafetyFallback;
     }
 
-    private static async Task<(long Generation, VisualLandingObservation Observation)> CompleteVisualAnalysisAsync(
-        Task<(long Generation, VisualLandingObservation Observation)> analysisTask)
+    private static async Task<MemoryAnalysisResult> CompleteVisualAnalysisAsync(
+        Task<MemoryAnalysisResult> analysisTask)
     {
         try
         {
@@ -1412,45 +1547,94 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
-            return (
+            return new MemoryAnalysisResult(
                 Generation: -1,
                 VisualLandingObservation.Unknown(
                     Stopwatch.GetTimestamp(),
                     isSupported: true,
                     isValid: false,
-                    "analysis-exception"));
+                    "analysis-exception"),
+                MapObstacleObservation.Unknown(
+                    Stopwatch.GetTimestamp(),
+                    isSupported: true,
+                    diagnosticCode: "analysis-exception"));
         }
     }
 
-    private (long Generation, VisualLandingObservation Observation) AnalyzeLanding(
+    private MemoryAnalysisResult AnalyzeLanding(
         long generation,
+        bool usesMapGeometry,
         CancellationToken cancellationToken)
     {
         if (cancellationToken.IsCancellationRequested)
         {
-            return (
+            return new MemoryAnalysisResult(
                 generation,
                 VisualLandingObservation.Unknown(
                     Stopwatch.GetTimestamp(),
                     isSupported: true,
                     isValid: false,
-                    "analysis-cancelled"));
+                    "analysis-cancelled"),
+                MapObstacleObservation.Unknown(
+                    Stopwatch.GetTimestamp(),
+                    isSupported: true,
+                    diagnosticCode: "analysis-cancelled"));
         }
 
         var observation = _visualLandingEstimator.Analyze(generation);
-        if (!cancellationToken.IsCancellationRequested)
+        MapObstacleObservation mapObservation;
+        if (!usesMapGeometry)
         {
-            return (generation, observation);
+            mapObservation = MapObstacleObservation.Unknown(
+                observation.Timestamp,
+                isSupported: true,
+                diagnosticCode: "disabled");
+        }
+        else if (observation.MovementTelemetry is not { } movementTelemetry)
+        {
+            mapObservation = MapObstacleObservation.Unknown(
+                observation.Timestamp,
+                isSupported: observation.IsSupported,
+                diagnosticCode: "position-wait");
+        }
+        else
+        {
+            try
+            {
+                mapObservation = _mapObstacleEstimator.Analyze(movementTelemetry, generation);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                mapObservation = MapObstacleObservation.Unknown(
+                    Stopwatch.GetTimestamp(),
+                    isSupported: true,
+                    diagnosticCode: "geometry-exception");
+            }
         }
 
-        return (
+        if (!cancellationToken.IsCancellationRequested)
+        {
+            return new MemoryAnalysisResult(generation, observation, mapObservation);
+        }
+
+        return new MemoryAnalysisResult(
             generation,
             VisualLandingObservation.Unknown(
                 Stopwatch.GetTimestamp(),
                 isSupported: observation.IsSupported,
                 isValid: false,
-                "analysis-cancelled"));
+                "analysis-cancelled"),
+            MapObstacleObservation.Unknown(
+                Stopwatch.GetTimestamp(),
+                isSupported: mapObservation.IsSupported,
+                diagnosticCode: "analysis-cancelled",
+                currentMapName: mapObservation.CurrentMapName));
     }
+
+    private readonly record struct MemoryAnalysisResult(
+        long Generation,
+        VisualLandingObservation Observation,
+        MapObstacleObservation MapObstacleObservation);
 
     private static TimeSpan Max(TimeSpan left, TimeSpan right) => left >= right ? left : right;
 
@@ -1540,7 +1724,10 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
         StraightComboControlMode straightComboControlMode = StraightComboControlMode.PredictedTrajectory,
         bool isMemoryFeedbackActive = false,
         FilteredGameMovementTelemetry filteredMemoryTelemetry = default,
-        AdaptiveMemoryStrafeDecision adaptiveMemoryDecision = default) =>
+        AdaptiveMemoryStrafeDecision adaptiveMemoryDecision = default,
+        MapObstacleObservation? mapObstacleObservation = null,
+        FilteredMapObstacleObservation filteredMapObstacleObservation = default,
+        MapObstacleAvoidanceDecision mapObstacleDecision = default) =>
         progress.Report(new BunnyHopUpdate
         {
             Phase = phase,
@@ -1609,6 +1796,28 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
             MemoryCommandTick = filteredMemoryTelemetry.UsesExactCommandTick
                 ? filteredMemoryTelemetry.CommandTick
                 : null,
+            IsMapGeometrySupported = mapObstacleObservation?.IsSupported == true,
+            IsMapGeometryValid = filteredMapObstacleObservation.IsReady,
+            MapGeometryDiagnosticCode = filteredMapObstacleObservation.DiagnosticCode ??
+                                        mapObstacleObservation?.DiagnosticCode ??
+                                        string.Empty,
+            CurrentMapName = filteredMapObstacleObservation.CurrentMapName ??
+                             mapObstacleObservation?.CurrentMapName ??
+                             string.Empty,
+            LeftObstacleClearance = filteredMapObstacleObservation.IsReady
+                ? filteredMapObstacleObservation.LeftClearance
+                : 0d,
+            RightObstacleClearance = filteredMapObstacleObservation.IsReady
+                ? filteredMapObstacleObservation.RightClearance
+                : 0d,
+            ForwardObstacleClearance = filteredMapObstacleObservation.IsReady
+                ? filteredMapObstacleObservation.ForwardClearance
+                : 0d,
+            OverheadObstacleClearance = filteredMapObstacleObservation.IsReady
+                ? filteredMapObstacleObservation.OverheadClearance
+                : 0d,
+            SideObstacleAvoidanceState = mapObstacleDecision.SideState,
+            LowHeadroomAvoidanceState = mapObstacleDecision.LowHeadroomState,
             VisualLandingState = visualObservation.State,
             VisualConfidence = visualObservation.Confidence,
             IsVisualLandingSupported = visualObservation.IsSupported,

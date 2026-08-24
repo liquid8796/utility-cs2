@@ -97,6 +97,116 @@ public sealed class BunnyHopViewModelTests
     }
 
     [Fact]
+    public void TerrainAvoidanceChildren_DefaultOffAndRequireParentAutoComboIdle()
+    {
+        var viewModel = new BunnyHopViewModel(new RecordingEngine());
+
+        Assert.False(viewModel.SideObstacleAvoidanceEnabled);
+        Assert.False(viewModel.LowHeadroomAvoidanceEnabled);
+        Assert.False(viewModel.ShowTerrainAvoidanceOptions);
+        Assert.False(viewModel.CanConfigureTerrainAvoidance);
+
+        viewModel.VisualLandingEstimateEnabled = true;
+
+        Assert.True(viewModel.ShowTerrainAvoidanceOptions);
+        Assert.False(viewModel.CanConfigureTerrainAvoidance);
+
+        viewModel.AutoStraightComboEnabled = true;
+
+        Assert.True(viewModel.CanConfigureTerrainAvoidance);
+        viewModel.SideObstacleAvoidanceEnabled = true;
+        viewModel.LowHeadroomAvoidanceEnabled = true;
+        Assert.True(viewModel.EffectiveSideObstacleAvoidanceEnabled);
+        Assert.True(viewModel.EffectiveLowHeadroomAvoidanceEnabled);
+        Assert.Contains("READ WAIT", viewModel.SideObstacleAvoidanceStatus);
+        Assert.Contains("READ WAIT", viewModel.LowHeadroomAvoidanceStatus);
+
+        viewModel.IsRunning = true;
+
+        Assert.False(viewModel.CanConfigureTerrainAvoidance);
+
+        viewModel.VisualLandingEstimateEnabled = false;
+
+        Assert.False(viewModel.ShowTerrainAvoidanceOptions);
+        Assert.False(viewModel.EffectiveSideObstacleAvoidanceEnabled);
+        Assert.False(viewModel.EffectiveLowHeadroomAvoidanceEnabled);
+        Assert.True(viewModel.SideObstacleAvoidanceEnabled);
+        Assert.True(viewModel.LowHeadroomAvoidanceEnabled);
+    }
+
+    [Theory]
+    [InlineData(false, true, false)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, true)]
+    public async Task Start_MasksTerrainAvoidanceUnlessParentAndAutoComboAreEnabled(
+        bool parentEnabled,
+        bool autoComboEnabled,
+        bool expectedEffective)
+    {
+        var engine = new RecordingEngine();
+        var viewModel = new BunnyHopViewModel(engine)
+        {
+            VisualLandingEstimateEnabled = parentEnabled,
+            AutoStraightComboEnabled = autoComboEnabled,
+            StraightComboSensitivityConfirmed = autoComboEnabled,
+            SideObstacleAvoidanceEnabled = true,
+            LowHeadroomAvoidanceEnabled = true,
+        };
+
+        await viewModel.StartCommand.ExecuteAsync(null);
+
+        var options = Assert.IsType<BunnyHopOptions>(engine.LastOptions);
+        Assert.Equal(expectedEffective, options.UseSideObstacleAvoidance);
+        Assert.Equal(expectedEffective, options.UseLowHeadroomAvoidance);
+    }
+
+    [Fact]
+    public void OverlayUpdate_MapsTerrainGeometryAndEffectiveChildStates()
+    {
+        var viewModel = new BunnyHopViewModel(new RecordingEngine())
+        {
+            VisualLandingEstimateEnabled = true,
+            AutoStraightComboEnabled = true,
+            SideObstacleAvoidanceEnabled = true,
+            LowHeadroomAvoidanceEnabled = true,
+            IsMapGeometrySupported = true,
+            IsMapGeometryValid = true,
+            MapGeometryDiagnosticCode = "READY",
+            CurrentMapName = "de_nuke",
+            LeftObstacleClearance = 48d,
+            RightObstacleClearance = 72d,
+            ForwardObstacleClearance = 96d,
+            OverheadObstacleClearance = 54d,
+            SideObstacleAvoidanceState = SideObstacleAvoidanceState.AvoidingLeft,
+            LowHeadroomAvoidanceState = LowHeadroomAvoidanceState.HoldingJump,
+        };
+        viewModel.IsRunning = true;
+
+        var update = viewModel.BuildOverlayUpdate();
+
+        Assert.Equal("AVOID L · đang né sang trái", viewModel.SideObstacleAvoidanceStatus);
+        Assert.Equal("LOW HEADROOM · tạm ngắt nhịp Space", viewModel.LowHeadroomAvoidanceStatus);
+        Assert.True(update.SideObstacleAvoidanceEnabled);
+        Assert.True(update.LowHeadroomAvoidanceEnabled);
+        Assert.True(update.IsMapGeometrySupported);
+        Assert.True(update.IsMapGeometryValid);
+        Assert.Equal("READY", update.MapGeometryDiagnosticCode);
+        Assert.Equal("de_nuke", update.CurrentMapName);
+        Assert.Equal(48d, update.LeftObstacleClearance);
+        Assert.Equal(72d, update.RightObstacleClearance);
+        Assert.Equal(96d, update.ForwardObstacleClearance);
+        Assert.Equal(54d, update.OverheadObstacleClearance);
+        Assert.Equal(SideObstacleAvoidanceState.AvoidingLeft, update.SideObstacleAvoidanceState);
+        Assert.Equal(LowHeadroomAvoidanceState.HoldingJump, update.LowHeadroomAvoidanceState);
+
+        viewModel.SideObstacleAvoidanceState = SideObstacleAvoidanceState.AvoidingRight;
+        viewModel.LowHeadroomAvoidanceState = LowHeadroomAvoidanceState.AvoidingRight;
+
+        Assert.Equal("AVOID R · đang né sang phải", viewModel.SideObstacleAvoidanceStatus);
+        Assert.Equal("LOW HEADROOM · né phải", viewModel.LowHeadroomAvoidanceStatus);
+    }
+
+    [Fact]
     public async Task Start_MapsSmoothStraightComboProfileAndSensitivityIntoEngineOptions()
     {
         var engine = new RecordingEngine();

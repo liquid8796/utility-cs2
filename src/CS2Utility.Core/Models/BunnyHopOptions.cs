@@ -119,6 +119,18 @@ public sealed record BunnyHopOptions
     /// </summary>
     public bool UseVisualLandingEstimate { get; init; }
 
+    /// <summary>
+    /// Quét collision tĩnh của map theo hai hành lang A/D và can thiệp bảo thủ khi
+    /// phía planner sắp chọn bị chặn. Đây là option con, mặc định tắt.
+    /// </summary>
+    public bool UseSideObstacleAvoidance { get; init; }
+
+    /// <summary>
+    /// Dự đoán khoảng hở phía trên theo quỹ đạo nhảy để né mép trên cửa/lối vào
+    /// hoặc giữ nhịp Space khi không có hành lang an toàn. Đây là option con, mặc định tắt.
+    /// </summary>
+    public bool UseLowHeadroomAvoidance { get; init; }
+
     /// <summary>Độ tin cậy tối thiểu để tín hiệu tiếp đất được phép hỗ trợ.</summary>
     public double MinimumVisualConfidence { get; init; } = 0.85;
 
@@ -167,6 +179,22 @@ public sealed record BunnyHopOptions
             throw new ArgumentException(
                 "Memory feedback chỉ dùng với AutomaticStraightLine.",
                 nameof(StraightComboControlMode));
+        }
+
+        if ((UseSideObstacleAvoidance || UseLowHeadroomAvoidance) &&
+            !UseVisualLandingEstimate)
+        {
+            throw new ArgumentException(
+                "Tránh vật cản map chỉ dùng khi option cha quan sát địa hình được bật.",
+                nameof(UseVisualLandingEstimate));
+        }
+
+        if ((UseSideObstacleAvoidance || UseLowHeadroomAvoidance) &&
+            StrafeMode != BunnyHopStrafeMode.AutomaticStraightLine)
+        {
+            throw new ArgumentException(
+                "Tránh vật cản map chỉ dùng với AutomaticStraightLine.",
+                nameof(StrafeMode));
         }
 
         if (StrafeMode == BunnyHopStrafeMode.AutomaticStraightLine && PollInterval > StraightComboMouseStepInterval)

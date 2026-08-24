@@ -1469,14 +1469,22 @@ public sealed class BunnyHopAdvancedEngineTests
         Volatile.Write(ref useFreshSamples, 1);
         await WaitUntilAsync(() => updates.Items
             .Skip(updatesBeforeFreshAnchor)
-            .Any(static update => update.IsMemoryFeedbackActive));
+            .Any(static update => update.MemoryFeedbackState is
+                MemoryFeedbackState.Active or
+                MemoryFeedbackState.SafetyFallback or
+                MemoryFeedbackState.YawOnlyRecovery));
 
         await cancellation.CancelAsync();
         Assert.Equal(BunnyHopOutcome.Stopped, await session);
     }
 
-    [Fact]
-    public async Task StraightCombo_PhysicalHandoffWithoutReadWindowFallsBackInsteadOfHoldingNeutralForever()
+    [Theory]
+    [InlineData(-20, StraightComboPhase.PhysicalSteeringLeft, MovementKeys.Right)]
+    [InlineData(20, StraightComboPhase.PhysicalSteeringRight, MovementKeys.Left)]
+    public async Task StraightCombo_PhysicalHandoffWithoutReadWindowFallsBackOppositeTheLastTurn(
+        int physicalMouseDelta,
+        StraightComboPhase expectedPhysicalPhase,
+        MovementKeys expectedRecoveryDirection)
     {
         var input = new FakeInputState
         {
@@ -1509,9 +1517,9 @@ public sealed class BunnyHopAdvancedEngineTests
 
         var session = engine.RunAsync(options, updates, cancellation.Token);
         await updates.WaitForPhaseAsync(BunnyHopPhase.Active);
-        mouse.Add(-20);
-        await WaitUntilAsync(() => updates.Items.Any(static update =>
-            update.StraightComboPhase == StraightComboPhase.PhysicalSteeringLeft));
+        mouse.Add(physicalMouseDelta);
+        await WaitUntilAsync(() => updates.Items.Any(update =>
+            update.StraightComboPhase == expectedPhysicalPhase));
         await WaitUntilAsync(() => updates.Items.Any(static update =>
             update.StraightComboPhase == StraightComboPhase.ResumingAutomatic));
         var comboStepsAtRelease = movement.ComboSteps.Count;
@@ -1523,8 +1531,10 @@ public sealed class BunnyHopAdvancedEngineTests
 
         await WaitUntilAsync(() => movement.ComboSteps.Count > comboStepsAtRelease);
         var resumed = movement.ComboSteps.ToArray()[comboStepsAtRelease];
-        Assert.True(resumed.Movement is MovementKeys.Left or MovementKeys.Right);
-        Assert.NotEqual(0, resumed.DeltaX);
+        Assert.Equal(expectedRecoveryDirection, resumed.Movement);
+        Assert.True(
+            (expectedRecoveryDirection == MovementKeys.Left && resumed.DeltaX < 0) ||
+            (expectedRecoveryDirection == MovementKeys.Right && resumed.DeltaX > 0));
 
         await cancellation.CancelAsync();
         Assert.Equal(BunnyHopOutcome.Stopped, await session);
@@ -1762,6 +1772,28 @@ public sealed class BunnyHopAdvancedEngineTests
             rawTimestamp,
             commandTickFence: -1,
             minimumQuietPeriod: quietPeriod));
+    }
+
+    [Theory]
+    [InlineData(300d, 0d, 14d)]
+    [InlineData(0d, 300d, -25d)]
+    [InlineData(20d, 0d, 179.5d)]
+    public void StraightCombo_PhysicalHandoffUsesPostFenceRawViewAsNewRoute(
+        double velocityX,
+        double velocityY,
+        double viewYawDegrees)
+    {
+        var telemetry = new GameMovementTelemetry(
+            velocityX,
+            velocityY,
+            velocityZ: 0d,
+            viewYawDegrees,
+            isOnGround: false);
+
+        Assert.True(BunnyHopEngine.TryResolvePhysicalHandoffRoute(
+            telemetry,
+            out var routeHeadingDegrees));
+        Assert.Equal(viewYawDegrees, routeHeadingDegrees);
     }
 
     [Fact]

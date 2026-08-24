@@ -75,6 +75,7 @@ public partial class App : Application
         services.AddSingleton<IStraightComboInputSender>(provider => provider.GetRequiredService<WindowsJumpInputSender>());
         services.AddSingleton<IMouseDeltaSource, WindowsRawMouseDeltaSource>();
         services.AddSingleton<IVisualLandingEstimator, WindowsGameMemoryLandingEstimator>();
+        services.AddSingleton<IMapObstacleEstimator, WindowsMapObstacleEstimator>();
         services.AddSingleton<IBunnyHopEngine, BunnyHopEngine>();
 
         // App services

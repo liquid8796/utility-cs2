@@ -36,7 +36,9 @@ public readonly record struct GameMovementEnvironmentTelemetry
         bool hasGroundSurface = true,
         bool hasStamina = true,
         bool hasTickTelemetry = true,
-        bool hasOldOrigin = true)
+        bool hasOldOrigin = true,
+        double oldOriginX = 0d,
+        double oldOriginY = 0d)
     {
         ValidateFinite(fallVelocity, nameof(fallVelocity));
         ValidateFinite(groundNormalX, nameof(groundNormalX));
@@ -44,6 +46,8 @@ public readonly record struct GameMovementEnvironmentTelemetry
         ValidateFinite(groundNormalZ, nameof(groundNormalZ));
         ValidateFinite(surfaceFriction, nameof(surfaceFriction));
         ValidateFinite(stamina, nameof(stamina));
+        ValidateFinite(oldOriginX, nameof(oldOriginX));
+        ValidateFinite(oldOriginY, nameof(oldOriginY));
         ValidateFinite(oldOriginZ, nameof(oldOriginZ));
         ValidateFinite(lastLandedFraction, nameof(lastLandedFraction));
         ValidateFinite(lastJumpFraction, nameof(lastJumpFraction));
@@ -56,6 +60,8 @@ public readonly record struct GameMovementEnvironmentTelemetry
         GroundNormalZ = groundNormalZ;
         SurfaceFriction = surfaceFriction;
         Stamina = stamina;
+        OldOriginX = oldOriginX;
+        OldOriginY = oldOriginY;
         OldOriginZ = oldOriginZ;
         CommandTick = commandTick;
         LastLandedTick = lastLandedTick;
@@ -82,6 +88,18 @@ public readonly record struct GameMovementEnvironmentTelemetry
     public double SurfaceFriction { get; }
 
     public double Stamina { get; }
+
+    /// <summary>
+    /// Previous simulation X coordinate from m_vOldOrigin. Consumers must account
+    /// for the one-simulation-step lag before using it as a world-space anchor.
+    /// </summary>
+    public double OldOriginX { get; }
+
+    /// <summary>
+    /// Previous simulation Y coordinate from m_vOldOrigin. Consumers must account
+    /// for the one-simulation-step lag before using it as a world-space anchor.
+    /// </summary>
+    public double OldOriginY { get; }
 
     /// <summary>
     /// Previous simulation origin from m_vOldOrigin. This is intentionally not named

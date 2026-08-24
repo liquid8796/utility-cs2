@@ -337,6 +337,8 @@ public sealed class GameMemoryLandingEstimatorTests
         Assert.True(telemetry.Value.HasEnvironmentTelemetry);
         var environment = telemetry.Value.Environment!.Value;
         Assert.True(environment.HasOldOrigin);
+        Assert.Equal(128, environment.OldOriginX);
+        Assert.Equal(-256, environment.OldOriginY);
         Assert.Equal(512, environment.OldOriginZ);
         Assert.True(environment.HasGroundSurface);
         Assert.Equal(45, environment.GroundSlopeDegrees, precision: 10);

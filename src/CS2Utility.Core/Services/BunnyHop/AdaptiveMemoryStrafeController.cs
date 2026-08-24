@@ -72,10 +72,8 @@ internal sealed class AdaptiveMemoryStrafeController
     private const double DefaultSwitchGainThreshold = 16d;
     private const int DefaultMinimumSideHoldSteps = 3;
     private const double RouteHeadingDeadZoneDegrees = 0.35d;
-    private const double RouteCameraDeadZoneDegrees = 0.15d;
-    // Raw yaw is quantized in mouse counts and can settle a fraction outside the
-    // PI camera dead-zone while still being centered for a safe planner handoff.
-    private const double RouteFallbackAlignmentToleranceDegrees = RouteHeadingDeadZoneDegrees;
+    private const double MinimumRouteCenteringToleranceDegrees = 0.03d;
+    private const double MaximumRouteCenteringToleranceDegrees = 0.15d;
     private const double MinimumRouteImprovementDegrees = 0.02d;
     private const double MinimumUsefulGain = 0.01d;
     private const double MaximumRouteYawLeadDegrees = 10d;
@@ -86,6 +84,7 @@ internal sealed class AdaptiveMemoryStrafeController
     private const double MaximumRecoveryObservationIntervalSeconds = 0.25d;
 
     private readonly double _mouseDegreesPerCount;
+    private readonly double _routeCenteringToleranceDegrees;
     private readonly double _stepSeconds;
     private readonly int _configuredMaximumMouseStep;
     private readonly double _maximumYawDegreesPerSecond;
@@ -188,6 +187,14 @@ internal sealed class AdaptiveMemoryStrafeController
         }
 
         _mouseDegreesPerCount = sensitivity * MomentumStrafePlanner.DefaultMouseYawDegreesPerCount;
+        // A route is centered only when no representable mouse count can bring
+        // raw yaw materially closer. The small floor absorbs live view-yaw noise;
+        // the half-count term keeps the rule correct across sensitivity 0.5-4.
+        _routeCenteringToleranceDegrees = Math.Min(
+            MaximumRouteCenteringToleranceDegrees,
+            Math.Max(
+                MinimumRouteCenteringToleranceDegrees,
+                (_mouseDegreesPerCount * 0.5d) + 0.000_001d));
         _stepSeconds = stepInterval.TotalSeconds;
         _configuredMaximumMouseStep = maximumMouseStep;
         _maximumYawDegreesPerSecond = maximumYawDegreesPerSecond;
@@ -410,7 +417,7 @@ internal sealed class AdaptiveMemoryStrafeController
                 _hasRouteHeading = true;
                 _awaitingRouteHeading = false;
                 _routeImpulseActive = Math.Abs(NormalizeDegrees(
-                    observedViewYaw - _routeHeadingDegrees)) > RouteCameraDeadZoneDegrees;
+                    observedViewYaw - _routeHeadingDegrees)) > _routeCenteringToleranceDegrees;
             }
 
             routeHeading = _routeHeadingDegrees;
@@ -437,7 +444,7 @@ internal sealed class AdaptiveMemoryStrafeController
             // kế tiếp phá hẳn trạng thái kẹt này.
             if (_routeImpulseActive &&
                 Math.Abs(routeError) <= RouteSafetyTubeDegrees &&
-                Math.Abs(viewRouteError) <= RouteCameraDeadZoneDegrees)
+                Math.Abs(viewRouteError) <= _routeCenteringToleranceDegrees)
             {
                 _routeImpulseActive = false;
             }
@@ -448,7 +455,7 @@ internal sealed class AdaptiveMemoryStrafeController
             // cone; kết quả là mouse ping-pong nhưng A/D luôn None.
             forceRouteAlignment = _routeImpulseActive &&
                                   Math.Abs(routeError) <= RouteSafetyTubeDegrees &&
-                                  Math.Abs(viewRouteError) > RouteCameraDeadZoneDegrees;
+                                  Math.Abs(viewRouteError) > _routeCenteringToleranceDegrees;
             var preferredRouteSide = _lastActuatedSide == 0
                 ? plannedSide
                 : -_lastActuatedSide;
@@ -526,7 +533,11 @@ internal sealed class AdaptiveMemoryStrafeController
                     -MaximumRouteYawLeadDegrees,
                     MaximumRouteYawLeadDegrees);
         }
-        var headingError = NormalizeDegrees(targetYaw - viewYaw);
+        // During route-only alignment the raw yaw is the authoritative current
+        // camera angle. Using the filtered/predicted yaw here can replay several
+        // stale degrees after a physical handoff and overshoot the new centerline.
+        var controlViewYaw = forceRouteAlignment ? observedViewYaw : viewYaw;
+        var headingError = NormalizeDegrees(targetYaw - controlViewYaw);
         if (Math.Abs(headingError) > _maximumHeadingErrorDegrees)
         {
             return Fail(
@@ -663,7 +674,7 @@ internal sealed class AdaptiveMemoryStrafeController
                                             _legacyRouteFallbackRequiresAlignment &&
                                             movement == MovementKeys.None &&
                                             Math.Abs(viewRouteError) <=
-                                                RouteFallbackAlignmentToleranceDegrees;
+                                                _routeCenteringToleranceDegrees;
         if (shouldKeepLegacyFallback || shouldLatchNoProgressFallback)
         {
             // A valid filtered sample may still be only an acquisition/recenter
@@ -794,7 +805,7 @@ internal sealed class AdaptiveMemoryStrafeController
         _hasRouteHeading = true;
         _awaitingRouteHeading = false;
         _routeImpulseActive = Math.Abs(NormalizeDegrees(
-            rawViewYawDegrees - _routeHeadingDegrees)) > RouteCameraDeadZoneDegrees;
+            rawViewYawDegrees - _routeHeadingDegrees)) > _routeCenteringToleranceDegrees;
         _legacyRouteFallbackActive = false;
         _legacyRouteFallbackEligible = true;
         _legacyRouteFallbackRequiresAlignment = _routeImpulseActive;
@@ -908,7 +919,6 @@ internal sealed class AdaptiveMemoryStrafeController
                     }
                 }
 
-                var recoveryScale = recoverySeconds / _stepSeconds;
                 var rateLimitedRecoveryStep = checked((int)Math.Floor(
                     _maximumYawDegreesPerSecond * recoverySeconds / _mouseDegreesPerCount));
                 var maximumRecoveryStep = Math.Clamp(
@@ -916,7 +926,7 @@ internal sealed class AdaptiveMemoryStrafeController
                     1,
                     _configuredMaximumMouseStep);
                 viewRouteError = NormalizeDegrees(rawYaw - _routeHeadingDegrees);
-                if (Math.Abs(viewRouteError) <= RouteFallbackAlignmentToleranceDegrees)
+                if (Math.Abs(viewRouteError) <= _routeCenteringToleranceDegrees)
                 {
                     // The read-window fence has already established a post-turn
                     // route, and raw yaw is now on that centerline. Do not leave
@@ -927,19 +937,30 @@ internal sealed class AdaptiveMemoryStrafeController
                     _legacyRouteFallbackActive = true;
                 }
 
-                if (Math.Abs(viewRouteError) > RouteCameraDeadZoneDegrees)
+                if (Math.Abs(viewRouteError) > _routeCenteringToleranceDegrees)
                 {
-                    recoveryCandidate = checked((int)Math.Round(
-                        ((0.62d * viewRouteError) / _mouseDegreesPerCount) * recoveryScale,
-                        MidpointRounding.AwayFromZero));
-                    recoveryCandidate = Math.Clamp(
-                        recoveryCandidate,
-                        -maximumRecoveryStep,
-                        maximumRecoveryStep);
-                    if (recoveryCandidate == 0)
-                    {
-                        recoveryCandidate = Math.Sign(viewRouteError);
-                    }
+                    // Observation cadence controls only the yaw-rate budget. The
+                    // correction gain itself stays bounded by the remaining raw
+                    // error, so a 32-120 ms reader cannot jump across center and
+                    // enter a two-sided limit cycle. Nearest-route count also
+                    // guarantees each fresh correction reduces absolute error.
+                    var errorMagnitude = Math.Abs(viewRouteError);
+                    var desiredRecoveryDegrees = Math.Min(
+                        errorMagnitude * 0.75d,
+                        _maximumYawDegreesPerSecond * recoverySeconds);
+                    var desiredRecoveryCounts = Math.Max(
+                        1,
+                        checked((int)Math.Round(
+                            desiredRecoveryDegrees / _mouseDegreesPerCount,
+                            MidpointRounding.AwayFromZero)));
+                    var nearestRouteCounts = Math.Max(
+                        1,
+                        checked((int)Math.Round(
+                            errorMagnitude / _mouseDegreesPerCount,
+                            MidpointRounding.AwayFromZero)));
+                    recoveryCandidate = Math.Sign(viewRouteError) * Math.Min(
+                        maximumRecoveryStep,
+                        Math.Min(desiredRecoveryCounts, nearestRouteCounts));
 
                     ConstrainRouteCorridor(
                         _routeHeadingDegrees,

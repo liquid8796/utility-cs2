@@ -44,6 +44,32 @@ public enum MemoryFeedbackState
     StaleHold,
 }
 
+/// <summary>Trạng thái can thiệp của option tránh vật cản hai bên.</summary>
+public enum SideObstacleAvoidanceState
+{
+    Disabled,
+    WaitingForGeometry,
+    Clear,
+    AvoidingLeft,
+    AvoidingRight,
+    Blocked,
+    Stale,
+    Unsupported,
+}
+
+/// <summary>Trạng thái can thiệp của option bảo vệ khoảng hở phía trên.</summary>
+public enum LowHeadroomAvoidanceState
+{
+    Disabled,
+    WaitingForGeometry,
+    Clear,
+    AvoidingLeft,
+    AvoidingRight,
+    HoldingJump,
+    Stale,
+    Unsupported,
+}
+
 /// <summary>Ảnh chụp trạng thái nhẹ để engine cập nhật giao diện.</summary>
 public sealed record BunnyHopUpdate
 {
@@ -117,6 +143,26 @@ public sealed record BunnyHopUpdate
     public double? MemorySurfaceFriction { get; init; }
 
     public int? MemoryCommandTick { get; init; }
+
+    public bool IsMapGeometrySupported { get; init; }
+
+    public bool IsMapGeometryValid { get; init; }
+
+    public string MapGeometryDiagnosticCode { get; init; } = string.Empty;
+
+    public string CurrentMapName { get; init; } = string.Empty;
+
+    public double LeftObstacleClearance { get; init; }
+
+    public double RightObstacleClearance { get; init; }
+
+    public double ForwardObstacleClearance { get; init; }
+
+    public double OverheadObstacleClearance { get; init; }
+
+    public SideObstacleAvoidanceState SideObstacleAvoidanceState { get; init; }
+
+    public LowHeadroomAvoidanceState LowHeadroomAvoidanceState { get; init; }
 
     public VisualLandingState VisualLandingState { get; init; }
 

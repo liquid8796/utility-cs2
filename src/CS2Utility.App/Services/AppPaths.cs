@@ -21,4 +21,7 @@ public static class AppPaths
         "logs");
 
     public static string AutoConnectLogFile { get; } = Path.Combine(LogFolder, "autoconnect.log");
+
+    /// <summary>Stack trace của exception UI đã được dispatcher chặn để app không thoát.</summary>
+    public static string UnhandledErrorLogFile { get; } = Path.Combine(LogFolder, "unhandled-errors.log");
 }

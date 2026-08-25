@@ -1,3 +1,4 @@
+using System.IO;
 using System.Windows;
 using CS2Utility.Core.Abstractions;
 using CS2Utility.Core.Services;
@@ -30,8 +31,12 @@ public partial class App : Application
 
         DispatcherUnhandledException += (_, args) =>
         {
+            var errorLogPath = TryWriteUnhandledError(args.Exception);
             MessageBox.Show(
-                "Đã xảy ra lỗi không mong muốn:\n\n" + args.Exception.Message,
+                "Đã xảy ra lỗi không mong muốn:\n\n" + args.Exception.Message +
+                (errorLogPath is null
+                    ? string.Empty
+                    : $"\n\nChi tiết đã lưu tại:\n{errorLogPath}"),
                 "CS2 Utility",
                 MessageBoxButton.OK,
                 MessageBoxImage.Error);
@@ -49,6 +54,23 @@ public partial class App : Application
 
         // Người dùng mở app lần nữa: sự kiện tới từ thread nền nên phải quay về thread UI.
         _singleInstance.ActivationRequested += (_, _) => Dispatcher.InvokeAsync(window.BringToFront);
+    }
+
+    private static string? TryWriteUnhandledError(Exception exception)
+    {
+        try
+        {
+            Directory.CreateDirectory(AppPaths.LogFolder);
+            File.AppendAllText(
+                AppPaths.UnhandledErrorLogFile,
+                $"[{DateTimeOffset.Now:O}] UI dispatcher exception{Environment.NewLine}" +
+                exception + Environment.NewLine + Environment.NewLine);
+            return AppPaths.UnhandledErrorLogFile;
+        }
+        catch (Exception logException) when (logException is not OutOfMemoryException)
+        {
+            return null;
+        }
     }
 
     protected override void OnExit(ExitEventArgs e)

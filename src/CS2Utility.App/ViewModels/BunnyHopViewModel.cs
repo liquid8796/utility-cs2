@@ -120,6 +120,7 @@ public partial class BunnyHopViewModel : ObservableObject
     private long _lastAppliedProfileSwitchSequence;
     private bool _loadingSelectedProfile;
     private bool _initializingProfileEditor;
+    private bool _repairingProfileEditorSelections;
     private IReadOnlyDictionary<Guid, BunnyHopComboProfile> _runningProfileSnapshot =
         new Dictionary<Guid, BunnyHopComboProfile>();
 
@@ -479,8 +480,20 @@ public partial class BunnyHopViewModel : ObservableObject
 
     public IReadOnlyList<StraightComboControlOption> StraightComboControlOptions => StraightComboControls;
 
+    private BunnyHopCadenceOption EffectiveSelectedCadence => SelectedCadence ?? Cadences[1];
+
+    private BunnyHopActivationOption EffectiveSelectedActivationKey =>
+        SelectedActivationKey ?? ActivationKeys[0];
+
+    private StraightComboMouseProfile EffectiveSelectedStraightComboProfile =>
+        SelectedStraightComboProfile ?? StraightComboProfiles.Single(static profile =>
+            profile.Kind == StraightComboTrajectoryKind.Smooth);
+
+    private StraightComboControlOption EffectiveSelectedStraightComboControl =>
+        SelectedStraightComboControl ?? StraightComboControls[0];
+
     public string StraightComboCalibrationStatus =>
-        $"sens {StraightComboSensitivity:0.00} · m_yaw 0.022 · yaw ≤ {SelectedStraightComboProfile.MaximumYawDegreesPerSecond:0}°/s · mô hình 64 Hz · " +
+        $"sens {StraightComboSensitivity:0.00} · m_yaw 0.022 · yaw ≤ {EffectiveSelectedStraightComboProfile.MaximumYawDegreesPerSecond:0}°/s · mô hình 64 Hz · " +
         (StraightComboSensitivityConfirmed ? "ĐÃ XÁC NHẬN" : "CHƯA XÁC NHẬN");
 
     public bool IsIdle => !IsRunning;
@@ -631,7 +644,7 @@ public partial class BunnyHopViewModel : ObservableObject
         {
             var activeProfile = GetActiveRuntimeProfile();
             var controlMode = activeProfile?.StraightComboControlMode ??
-                              SelectedStraightComboControl.Mode;
+                              EffectiveSelectedStraightComboControl.Mode;
             var comboConfigured = _profileEngine is not null
                 ? SelectedComboProfile is not null
                 : AutoStraightComboEnabled;
@@ -736,19 +749,19 @@ public partial class BunnyHopViewModel : ObservableObject
         BunnyHopPhase.WaitingForGame => "Đưa cửa sổ CS2 lên foreground để tool sẵn sàng.",
         BunnyHopPhase.Ready when _profileEngine is not null =>
             $"Đang nghe {ConfiguredProfileCount:N0} profile; giữ một phím profile để bắt đầu combo.",
-        BunnyHopPhase.Ready when !IsActivationKeyDown => $"Giữ {SelectedActivationKey.Name} để bắt đầu nhảy.",
+        BunnyHopPhase.Ready when !IsActivationKeyDown => $"Giữ {EffectiveSelectedActivationKey.Name} để bắt đầu nhảy.",
         BunnyHopPhase.Paused when !IsCs2Foreground =>
             "Đưa cửa sổ CS2 lên foreground; mọi input mô phỏng vẫn đang dừng.",
         BunnyHopPhase.Paused when _profileEngine is not null && RequiresStraightComboRearm =>
             "Các phím giữ lúc mất focus đã bị khóa; nhả rồi nhấn lại profile cần dùng trong CS2.",
         BunnyHopPhase.Paused when RequiresStraightComboRearm =>
-            $"Đã khóa auto-mouse sau khi mất focus; nhả rồi giữ lại {SelectedActivationKey.Name} để chạy tiếp.",
+            $"Đã khóa auto-mouse sau khi mất focus; nhả rồi giữ lại {EffectiveSelectedActivationKey.Name} để chạy tiếp.",
         BunnyHopPhase.Paused => "Phiên đang tạm dừng an toàn.",
         BunnyHopPhase.Failed => "Không thể khởi tạo hoặc mô phỏng Space/A/D/chuột.",
         BunnyHopPhase.Stopped => "Bạn có thể thay đổi cấu hình và bắt đầu phiên mới.",
         _ when _profileEngine is not null =>
             "Tạo profile, xác nhận sensitivity rồi bật bộ lắng nghe; nút bật không tự phát input.",
-        _ => $"Mở CS2, bấm Bắt đầu rồi giữ {SelectedActivationKey.Name} khi cần nhảy.",
+        _ => $"Mở CS2, bấm Bắt đầu rồi giữ {EffectiveSelectedActivationKey.Name} khi cần nhảy.",
     };
 
     private string ActivePhaseDetail()
@@ -772,7 +785,7 @@ public partial class BunnyHopViewModel : ObservableObject
 
         var usesAnyMemory = VisualLandingEstimateEnabled ||
                             (AutoStraightComboEnabled &&
-                             SelectedStraightComboControl.Mode == StraightComboControlMode.MemoryFeedback);
+                             EffectiveSelectedStraightComboControl.Mode == StraightComboControlMode.MemoryFeedback);
         var legacyExtras = (AutoStraightComboEnabled, StraightComboMouseSteeringEnabled, AutoStrafeEnabled, usesAnyMemory) switch
         {
             (true, true, _, true) => " · combo + rẽ theo chuột + memory",
@@ -784,7 +797,7 @@ public partial class BunnyHopViewModel : ObservableObject
             (_, _, _, true) => " · thích ứng memory",
             _ => string.Empty,
         };
-        return $"Đang giữ {SelectedActivationKey.Name} · nhịp {SelectedCadence.Interval.TotalMilliseconds:0} ms{legacyExtras}";
+        return $"Đang giữ {EffectiveSelectedActivationKey.Name} · nhịp {EffectiveSelectedCadence.Interval.TotalMilliseconds:0} ms{legacyExtras}";
     }
 
     private BunnyHopComboProfile? GetActiveRuntimeProfile() =>
@@ -807,6 +820,11 @@ public partial class BunnyHopViewModel : ObservableObject
         var keys = new HashSet<BunnyHopActivationKey>();
         foreach (var item in ComboProfiles)
         {
+            if (item is null)
+            {
+                return false;
+            }
+
             var settings = item.Settings;
             if (settings.Id == Guid.Empty ||
                 !ids.Add(settings.Id) ||
@@ -925,6 +943,14 @@ public partial class BunnyHopViewModel : ObservableObject
 
     partial void OnSelectedProfileNameChanged(string value)
     {
+        // WPF có thể phát một giá trị null tạm thời khi đổi focus/disable editor.
+        // Nullable annotations không ngăn được giá trị runtime đó đi qua binding.
+        if (value is null)
+        {
+            RepairProfileEditorSelections();
+            return;
+        }
+
         if (_loadingSelectedProfile || SelectedComboProfile is not { } selected)
         {
             return;
@@ -999,6 +1025,17 @@ public partial class BunnyHopViewModel : ObservableObject
             return;
         }
 
+        RepairProfileEditorSelections();
+        if (SelectedActivationKey is not { } activationKey ||
+            SelectedCadence is not { } cadence ||
+            SelectedStraightComboProfile is not { } trajectory ||
+            SelectedStraightComboControl is not { } control)
+        {
+            SetStatus(false, "Editor profile chưa nạp đủ lựa chọn. Hãy chọn lại profile rồi thử bật lại.");
+            StartCommand.NotifyCanExecuteChanged();
+            return;
+        }
+
         var settings = selected.Settings;
         if (ReferenceEquals(selected, SelectedComboProfile))
         {
@@ -1009,21 +1046,21 @@ public partial class BunnyHopViewModel : ObservableObject
 
             if (ComboProfiles.All(candidate =>
                     candidate.Id == selected.Id ||
-                    candidate.Settings.ActivationKey != SelectedActivationKey.Key))
+                    candidate.Settings.ActivationKey != activationKey.Key))
             {
-                settings.ActivationKey = SelectedActivationKey.Key;
+                settings.ActivationKey = activationKey.Key;
             }
-            settings.JumpInterval = SelectedCadence.Interval;
-            settings.TrajectoryKind = (BunnyHopComboTrajectoryKind)(int)SelectedStraightComboProfile.Kind;
+            settings.JumpInterval = cadence.Interval;
+            settings.TrajectoryKind = (BunnyHopComboTrajectoryKind)(int)trajectory.Kind;
             settings.StraightComboMouseSteeringEnabled = StraightComboMouseSteeringEnabled;
-            settings.StraightComboControlMode = SelectedStraightComboControl.Mode;
+            settings.StraightComboControlMode = control.Mode;
             settings.StraightComboSensitivity = StraightComboSensitivity;
             settings.StraightComboSensitivityConfirmed = StraightComboSensitivityConfirmed;
-            settings.StraightComboDirectionHold = SelectedStraightComboProfile.DirectionHold;
-            settings.StraightComboMouseStepInterval = SelectedStraightComboProfile.StepInterval;
-            settings.StraightComboMaximumMouseStep = SelectedStraightComboProfile.MaximumStep;
+            settings.StraightComboDirectionHold = trajectory.DirectionHold;
+            settings.StraightComboMouseStepInterval = trajectory.StepInterval;
+            settings.StraightComboMaximumMouseStep = trajectory.MaximumStep;
             settings.StraightComboMaximumYawDegreesPerSecond =
-                SelectedStraightComboProfile.MaximumYawDegreesPerSecond;
+                trajectory.MaximumYawDegreesPerSecond;
             settings.UseVisualLandingEstimate = VisualLandingEstimateEnabled;
             settings.UseSideObstacleAvoidance = SideObstacleAvoidanceEnabled;
             settings.UseLowHeadroomAvoidance = LowHeadroomAvoidanceEnabled;
@@ -1033,28 +1070,85 @@ public partial class BunnyHopViewModel : ObservableObject
         SaveProfileSettings();
     }
 
+    /// <summary>
+    /// ComboBox.SelectedItem của WPF có thể về null trong một nhịp khi ItemsSource/focus đổi.
+    /// Khôi phục từ profile bền vững để binding tạm thời không thể làm hỏng bước arm listener.
+    /// </summary>
+    private void RepairProfileEditorSelections()
+    {
+        if (_repairingProfileEditorSelections)
+        {
+            return;
+        }
+
+        var settings = SelectedComboProfile?.Settings;
+        if (SelectedProfileName is not null &&
+            SelectedActivationKey is not null &&
+            SelectedCadence is not null &&
+            SelectedStraightComboProfile is not null &&
+            SelectedStraightComboControl is not null)
+        {
+            return;
+        }
+
+        _repairingProfileEditorSelections = true;
+        var wasLoading = _loadingSelectedProfile;
+        _loadingSelectedProfile = true;
+        try
+        {
+            SelectedProfileName ??= settings?.Name ?? string.Empty;
+            SelectedActivationKey ??= ActivationKeys.FirstOrDefault(option =>
+                                          option.Key == settings?.ActivationKey) ??
+                                      ActivationKeys[0];
+            SelectedCadence ??= settings is null
+                ? Cadences[1]
+                : Cadences.OrderBy(option =>
+                        Math.Abs((option.Interval - settings.JumpInterval).TotalMilliseconds))
+                    .First();
+            SelectedStraightComboProfile ??= StraightComboProfiles.FirstOrDefault(profile =>
+                                                   (int)profile.Kind == (int?)settings?.TrajectoryKind) ??
+                                               StraightComboProfiles.Single(static profile =>
+                                                   profile.Kind == StraightComboTrajectoryKind.Smooth);
+            SelectedStraightComboControl ??= StraightComboControls.FirstOrDefault(option =>
+                                                   option.Mode == settings?.StraightComboControlMode) ??
+                                               StraightComboControls[0];
+        }
+        finally
+        {
+            _loadingSelectedProfile = wasLoading;
+            _repairingProfileEditorSelections = false;
+        }
+    }
+
     private static BunnyHopComboProfileSettings CreateDefaultProfileSettings(
         BunnyHopActivationKey key) => new()
-    {
-        Id = Guid.NewGuid(),
-        ActivationKey = key,
-    };
+        {
+            Id = Guid.NewGuid(),
+            ActivationKey = key,
+        };
 
     private static BunnyHopComboProfileSettings CloneProfileSettings(
         BunnyHopComboProfileSettings source,
         BunnyHopActivationKey key) => source with
-    {
-        Id = Guid.NewGuid(),
-        ActivationKey = key,
-    };
+        {
+            Id = Guid.NewGuid(),
+            ActivationKey = key,
+        };
 
     private static BunnyHopComboProfile ToRuntimeProfile(BunnyHopComboProfileItem item)
     {
+        ArgumentNullException.ThrowIfNull(item);
         var settings = item.Settings;
+        var name = settings.Name?.Trim();
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            throw new InvalidOperationException("Có profile chưa có tên hợp lệ.");
+        }
+
         return new BunnyHopComboProfile
         {
             Id = settings.Id,
-            Name = settings.Name.Trim(),
+            Name = name,
             ActivationKey = settings.ActivationKey ??
                 throw new InvalidOperationException($"Profile {settings.Name} chưa có phím kích hoạt."),
             JumpInterval = settings.JumpInterval,
@@ -1158,12 +1252,36 @@ public partial class BunnyHopViewModel : ObservableObject
         PublishOverlay();
     }
 
-    partial void OnSelectedCadenceChanged(BunnyHopCadenceOption value) =>
+    partial void OnSelectedCadenceChanged(BunnyHopCadenceOption value)
+    {
+        if (value is null)
+        {
+            RepairProfileEditorSelections();
+            return;
+        }
+
+        if (_loadingSelectedProfile)
+        {
+            return;
+        }
+
         PersistSelectedProfile();
+    }
 
     partial void OnSelectedActivationKeyChanged(BunnyHopActivationOption value)
     {
-        if (_profileEngine is not null && !_loadingSelectedProfile && SelectedComboProfile is { } selected)
+        if (value is null)
+        {
+            RepairProfileEditorSelections();
+            return;
+        }
+
+        if (_loadingSelectedProfile)
+        {
+            return;
+        }
+
+        if (_profileEngine is not null && SelectedComboProfile is { } selected)
         {
             var duplicate = ComboProfiles.FirstOrDefault(item =>
                 item.Id != selected.Id && item.Settings.ActivationKey == value.Key);
@@ -1193,11 +1311,35 @@ public partial class BunnyHopViewModel : ObservableObject
         NotifyProfileCollectionChanged();
     }
 
-    partial void OnSelectedStraightComboProfileChanged(StraightComboMouseProfile value) =>
+    partial void OnSelectedStraightComboProfileChanged(StraightComboMouseProfile value)
+    {
+        if (value is null)
+        {
+            RepairProfileEditorSelections();
+            return;
+        }
+
+        if (_loadingSelectedProfile)
+        {
+            return;
+        }
+
         PersistSelectedProfile();
+    }
 
     partial void OnSelectedStraightComboControlChanged(StraightComboControlOption value)
     {
+        if (value is null)
+        {
+            RepairProfileEditorSelections();
+            return;
+        }
+
+        if (_loadingSelectedProfile)
+        {
+            return;
+        }
+
         PersistSelectedProfile();
         PublishOverlay();
     }
@@ -1306,129 +1448,140 @@ public partial class BunnyHopViewModel : ObservableObject
 
         BunnyHopOptions? options = null;
         BunnyHopProfileSessionOptions? profileOptions = null;
-        if (_profileEngine is not null)
-        {
-            PersistSelectedProfile();
-            var profiles = ComboProfiles.Select(ToRuntimeProfile).ToArray();
-            _runningProfileSnapshot = profiles.ToDictionary(static profile => profile.Id);
-            profileOptions = new BunnyHopProfileSessionOptions
-            {
-                Profiles = profiles,
-                PollInterval = TimeSpan.FromMilliseconds(2),
-                RequireCs2Foreground = true,
-                ProgressInterval = TimeSpan.FromMilliseconds(250),
-            };
-        }
-        else
-        {
-            options = new BunnyHopOptions
-            {
-                ActivationKey = SelectedActivationKey.Key,
-                JumpInterval = SelectedCadence.Interval,
-                PollInterval = TimeSpan.FromMilliseconds(2),
-                RequireCs2Foreground = true,
-                ProgressInterval = TimeSpan.FromMilliseconds(250),
-                StrafeMode = AutoStraightComboEnabled
-                    ? BunnyHopStrafeMode.AutomaticStraightLine
-                    : AutoStrafeEnabled
-                        ? BunnyHopStrafeMode.FollowPhysicalMouse
-                        : BunnyHopStrafeMode.Off,
-                StraightComboMouseSteeringEnabled = AutoStraightComboEnabled && StraightComboMouseSteeringEnabled,
-                StraightComboControlMode = AutoStraightComboEnabled
-                    ? SelectedStraightComboControl.Mode
-                    : StraightComboControlMode.PredictedTrajectory,
-                StrafeDeadZone = 1,
-                StrafeReleaseDelay = TimeSpan.FromMilliseconds(30),
-                StraightComboSensitivity = StraightComboSensitivity,
-                StraightComboDirectionHold = SelectedStraightComboProfile.DirectionHold,
-                StraightComboMouseStepInterval = SelectedStraightComboProfile.StepInterval,
-                StraightComboMaximumMouseStep = SelectedStraightComboProfile.MaximumStep,
-                StraightComboMaximumYawDegreesPerSecond = SelectedStraightComboProfile.MaximumYawDegreesPerSecond,
-                StraightComboResumeDelay = TimeSpan.FromMilliseconds(16),
-                UseVisualLandingEstimate = VisualLandingEstimateEnabled,
-                UseSideObstacleAvoidance = EffectiveSideObstacleAvoidanceEnabled,
-                UseLowHeadroomAvoidance = EffectiveLowHeadroomAvoidanceEnabled,
-            };
-            _runningProfileSnapshot = new Dictionary<Guid, BunnyHopComboProfile>();
-        }
-
-        var sessionGeneration = Interlocked.Increment(ref _sessionGeneration);
-        _lastAppliedProfileSwitchSequence = 0;
-        // Progress<T> được tạo trên UI thread cho từng phiên. Generation fence ngăn
-        // callback còn xếp hàng từ phiên cũ ghi đè trạng thái của phiên mới.
-        var sessionProgress = new Progress<BunnyHopUpdate>(update =>
-            Apply(update, sessionGeneration));
-        _cancellation = new CancellationTokenSource();
-        JumpCount = 0;
-        ActiveComboProfileId = null;
-        ActiveComboProfileName = string.Empty;
-        ActiveComboProfileActivationKey = null;
-        ConfiguredProfileCount = profileOptions?.Profiles.Count ?? 0;
-        ProfileSwitchSequence = 0;
-        IsActivationKeyDown = false;
-        IsCs2Foreground = false;
-        IsForwardKeyDown = false;
-        MovementKeys = MovementKeys.None;
-        StraightComboPhase = StraightComboPhase.Inactive;
-        SyntheticMouseOffsetX = 0;
-        StraightComboCycleCount = 0;
-        RequiresStraightComboRearm = false;
-        IsMemoryFeedbackActive = false;
-        MemoryFeedbackState = MemoryFeedbackState.Disabled;
-        MemoryFilterStatus = string.Empty;
-        MemoryControllerStatus = string.Empty;
-        IsMemoryTelemetryValid = false;
-        IsMemoryTelemetryMonitorActive = profileOptions is not null;
-        MemoryHorizontalSpeed = 0d;
-        MemoryVelocityX = 0d;
-        MemoryVelocityY = 0d;
-        MemoryVerticalVelocity = 0d;
-        MemoryViewYawDegrees = 0d;
-        MemoryVelocityHeadingDegrees = 0d;
-        MemoryHeadingErrorDegrees = 0d;
-        MemoryTelemetryConfidence = 0d;
-        MemoryTickConfidence = 0d;
-        MemoryRouteErrorDegrees = 0d;
-        MemoryViewRouteErrorDegrees = 0d;
-        MemoryMouseDeltaX = 0;
-        IsMemoryTickSynchronized = false;
-        HasMemoryEnvironmentTelemetry = false;
-        HasMemoryTerrainTelemetry = false;
-        HasMemoryStaminaTelemetry = false;
-        MemoryStamina = null;
-        MemoryGroundSlopeDegrees = null;
-        MemorySurfaceFriction = null;
-        MemoryCommandTick = null;
-        IsMapGeometrySupported = false;
-        IsMapGeometryValid = false;
-        MapGeometryDiagnosticCode = string.Empty;
-        CurrentMapName = string.Empty;
-        LeftObstacleClearance = 0d;
-        RightObstacleClearance = 0d;
-        ForwardObstacleClearance = 0d;
-        OverheadObstacleClearance = 0d;
-        SideObstacleAvoidanceState = EffectiveSideObstacleAvoidanceEnabled
-            ? SideObstacleAvoidanceState.WaitingForGeometry
-            : SideObstacleAvoidanceState.Disabled;
-        LowHeadroomAvoidanceState = EffectiveLowHeadroomAvoidanceEnabled
-            ? LowHeadroomAvoidanceState.WaitingForGeometry
-            : LowHeadroomAvoidanceState.Disabled;
-        VisualLandingState = VisualLandingState.Unknown;
-        VisualConfidence = 0;
-        IsVisualLandingSupported = true;
-        IsVisualLandingSignalValid = false;
-        AdaptiveJumpCount = 0;
-        Phase = BunnyHopPhase.Ready;
-        IsRunning = true;
-        SetStatus(true, profileOptions is not null
-            ? $"Đã bật bộ lắng nghe {profileOptions.Profiles.Count:N0} profile; chưa phát input cho tới khi bạn giữ phím profile."
-            : $"Đã bật. Giữ {SelectedActivationKey.Name} để chạy cấu hình Bunny Hop đã chọn.");
-
+        CancellationTokenSource? sessionCancellation = null;
         try
         {
+            RepairProfileEditorSelections();
+            if (_profileEngine is not null)
+            {
+                PersistSelectedProfile();
+                var profiles = ComboProfiles.Select(ToRuntimeProfile).ToArray();
+                _runningProfileSnapshot = profiles.ToDictionary(static profile => profile.Id);
+                profileOptions = new BunnyHopProfileSessionOptions
+                {
+                    Profiles = profiles,
+                    PollInterval = TimeSpan.FromMilliseconds(2),
+                    RequireCs2Foreground = true,
+                    ProgressInterval = TimeSpan.FromMilliseconds(250),
+                };
+            }
+            else
+            {
+                var activationKey = SelectedActivationKey ??
+                    throw new InvalidOperationException("Chưa nạp được phím kích hoạt.");
+                var cadence = SelectedCadence ??
+                    throw new InvalidOperationException("Chưa nạp được nhịp lệnh.");
+                var control = SelectedStraightComboControl ??
+                    throw new InvalidOperationException("Chưa nạp được cơ chế điều khiển.");
+                var trajectory = SelectedStraightComboProfile ??
+                    throw new InvalidOperationException("Chưa nạp được quỹ đạo combo.");
+                options = new BunnyHopOptions
+                {
+                    ActivationKey = activationKey.Key,
+                    JumpInterval = cadence.Interval,
+                    PollInterval = TimeSpan.FromMilliseconds(2),
+                    RequireCs2Foreground = true,
+                    ProgressInterval = TimeSpan.FromMilliseconds(250),
+                    StrafeMode = AutoStraightComboEnabled
+                        ? BunnyHopStrafeMode.AutomaticStraightLine
+                        : AutoStrafeEnabled
+                            ? BunnyHopStrafeMode.FollowPhysicalMouse
+                            : BunnyHopStrafeMode.Off,
+                    StraightComboMouseSteeringEnabled = AutoStraightComboEnabled && StraightComboMouseSteeringEnabled,
+                    StraightComboControlMode = AutoStraightComboEnabled
+                        ? control.Mode
+                        : StraightComboControlMode.PredictedTrajectory,
+                    StrafeDeadZone = 1,
+                    StrafeReleaseDelay = TimeSpan.FromMilliseconds(30),
+                    StraightComboSensitivity = StraightComboSensitivity,
+                    StraightComboDirectionHold = trajectory.DirectionHold,
+                    StraightComboMouseStepInterval = trajectory.StepInterval,
+                    StraightComboMaximumMouseStep = trajectory.MaximumStep,
+                    StraightComboMaximumYawDegreesPerSecond = trajectory.MaximumYawDegreesPerSecond,
+                    StraightComboResumeDelay = TimeSpan.FromMilliseconds(16),
+                    UseVisualLandingEstimate = VisualLandingEstimateEnabled,
+                    UseSideObstacleAvoidance = EffectiveSideObstacleAvoidanceEnabled,
+                    UseLowHeadroomAvoidance = EffectiveLowHeadroomAvoidanceEnabled,
+                };
+                _runningProfileSnapshot = new Dictionary<Guid, BunnyHopComboProfile>();
+            }
+
+            var sessionGeneration = Interlocked.Increment(ref _sessionGeneration);
+            _lastAppliedProfileSwitchSequence = 0;
+            // Progress<T> được tạo trên UI thread cho từng phiên. Generation fence ngăn
+            // callback còn xếp hàng từ phiên cũ ghi đè trạng thái của phiên mới.
+            var sessionProgress = new Progress<BunnyHopUpdate>(update =>
+                Apply(update, sessionGeneration));
+            sessionCancellation = new CancellationTokenSource();
+            _cancellation = sessionCancellation;
+            JumpCount = 0;
+            ActiveComboProfileId = null;
+            ActiveComboProfileName = string.Empty;
+            ActiveComboProfileActivationKey = null;
+            ConfiguredProfileCount = profileOptions?.Profiles.Count ?? 0;
+            ProfileSwitchSequence = 0;
+            IsActivationKeyDown = false;
+            IsCs2Foreground = false;
+            IsForwardKeyDown = false;
+            MovementKeys = MovementKeys.None;
+            StraightComboPhase = StraightComboPhase.Inactive;
+            SyntheticMouseOffsetX = 0;
+            StraightComboCycleCount = 0;
+            RequiresStraightComboRearm = false;
+            IsMemoryFeedbackActive = false;
+            MemoryFeedbackState = MemoryFeedbackState.Disabled;
+            MemoryFilterStatus = string.Empty;
+            MemoryControllerStatus = string.Empty;
+            IsMemoryTelemetryValid = false;
+            IsMemoryTelemetryMonitorActive = profileOptions is not null;
+            MemoryHorizontalSpeed = 0d;
+            MemoryVelocityX = 0d;
+            MemoryVelocityY = 0d;
+            MemoryVerticalVelocity = 0d;
+            MemoryViewYawDegrees = 0d;
+            MemoryVelocityHeadingDegrees = 0d;
+            MemoryHeadingErrorDegrees = 0d;
+            MemoryTelemetryConfidence = 0d;
+            MemoryTickConfidence = 0d;
+            MemoryRouteErrorDegrees = 0d;
+            MemoryViewRouteErrorDegrees = 0d;
+            MemoryMouseDeltaX = 0;
+            IsMemoryTickSynchronized = false;
+            HasMemoryEnvironmentTelemetry = false;
+            HasMemoryTerrainTelemetry = false;
+            HasMemoryStaminaTelemetry = false;
+            MemoryStamina = null;
+            MemoryGroundSlopeDegrees = null;
+            MemorySurfaceFriction = null;
+            MemoryCommandTick = null;
+            IsMapGeometrySupported = false;
+            IsMapGeometryValid = false;
+            MapGeometryDiagnosticCode = string.Empty;
+            CurrentMapName = string.Empty;
+            LeftObstacleClearance = 0d;
+            RightObstacleClearance = 0d;
+            ForwardObstacleClearance = 0d;
+            OverheadObstacleClearance = 0d;
+            SideObstacleAvoidanceState = EffectiveSideObstacleAvoidanceEnabled
+                ? SideObstacleAvoidanceState.WaitingForGeometry
+                : SideObstacleAvoidanceState.Disabled;
+            LowHeadroomAvoidanceState = EffectiveLowHeadroomAvoidanceEnabled
+                ? LowHeadroomAvoidanceState.WaitingForGeometry
+                : LowHeadroomAvoidanceState.Disabled;
+            VisualLandingState = VisualLandingState.Unknown;
+            VisualConfidence = 0;
+            IsVisualLandingSupported = true;
+            IsVisualLandingSignalValid = false;
+            AdaptiveJumpCount = 0;
+            Phase = BunnyHopPhase.Ready;
+            IsRunning = true;
+            SetStatus(true, profileOptions is not null
+                ? $"Đã bật bộ lắng nghe {profileOptions.Profiles.Count:N0} profile; chưa phát input cho tới khi bạn giữ phím profile."
+                : $"Đã bật. Giữ {EffectiveSelectedActivationKey.Name} để chạy cấu hình Bunny Hop đã chọn.");
+
             var session = profileOptions is not null
-                ? _profileEngine!.RunAsync(profileOptions, sessionProgress, _cancellation.Token)
-                : _engine.RunAsync(options!, sessionProgress, _cancellation.Token);
+                ? _profileEngine!.RunAsync(profileOptions, sessionProgress, sessionCancellation.Token)
+                : _engine.RunAsync(options!, sessionProgress, sessionCancellation.Token);
             _session = session;
             var outcome = await session.ConfigureAwait(true);
 
@@ -1454,14 +1607,20 @@ public partial class BunnyHopViewModel : ObservableObject
         catch (Exception ex)
         {
             Phase = BunnyHopPhase.Failed;
-            SetStatus(false, $"Lỗi không mong muốn: {ex.Message}");
+            SetStatus(false, _profileEngine is not null
+                ? $"Không thể bật bộ profile: {ex.Message}"
+                : $"Lỗi không mong muốn: {ex.Message}");
         }
         finally
         {
             IsRunning = false;
             _session = null;
-            _cancellation?.Dispose();
-            _cancellation = null;
+            if (ReferenceEquals(_cancellation, sessionCancellation))
+            {
+                _cancellation = null;
+            }
+
+            sessionCancellation?.Dispose();
         }
     }
 
@@ -1506,8 +1665,8 @@ public partial class BunnyHopViewModel : ObservableObject
         RequiresStraightComboRearm = update.RequiresStraightComboRearm;
         IsMemoryFeedbackActive = update.IsMemoryFeedbackActive;
         MemoryFeedbackState = update.MemoryFeedbackState;
-        MemoryFilterStatus = update.MemoryFilterStatus;
-        MemoryControllerStatus = update.MemoryControllerStatus;
+        MemoryFilterStatus = update.MemoryFilterStatus ?? string.Empty;
+        MemoryControllerStatus = update.MemoryControllerStatus ?? string.Empty;
         IsMemoryTelemetryValid = update.IsMemoryTelemetryValid;
         IsMemoryTelemetryMonitorActive = update.IsMemoryTelemetryMonitorActive;
         MemoryHorizontalSpeed = update.MemoryHorizontalSpeed;
@@ -1532,8 +1691,8 @@ public partial class BunnyHopViewModel : ObservableObject
         MemoryCommandTick = update.MemoryCommandTick;
         IsMapGeometrySupported = update.IsMapGeometrySupported;
         IsMapGeometryValid = update.IsMapGeometryValid;
-        MapGeometryDiagnosticCode = update.MapGeometryDiagnosticCode;
-        CurrentMapName = update.CurrentMapName;
+        MapGeometryDiagnosticCode = update.MapGeometryDiagnosticCode ?? string.Empty;
+        CurrentMapName = update.CurrentMapName ?? string.Empty;
         LeftObstacleClearance = update.LeftObstacleClearance;
         RightObstacleClearance = update.RightObstacleClearance;
         ForwardObstacleClearance = update.ForwardObstacleClearance;
@@ -1566,12 +1725,12 @@ public partial class BunnyHopViewModel : ObservableObject
         var hasActiveProfile = usesProfiles && activeProfile is not null;
         var activationKeyName = hasActiveProfile
             ? BunnyHopComboProfileItem.GetActivationKeyName(activeProfile!.ActivationKey)
-            : SelectedActivationKey.Name;
+            : EffectiveSelectedActivationKey.Name;
         var trajectoryName = hasActiveProfile
             ? StraightComboProfiles.OrderBy(profile =>
                     Math.Abs((profile.DirectionHold - activeProfile!.StraightComboDirectionHold).TotalMilliseconds))
                 .First().Name
-            : SelectedStraightComboProfile.Name;
+            : EffectiveSelectedStraightComboProfile.Name;
         var autoComboEnabled = usesProfiles ? hasActiveProfile : AutoStraightComboEnabled;
         var landingEnabled = usesProfiles
             ? hasActiveProfile && activeProfile!.UseVisualLandingEstimate
@@ -1592,7 +1751,7 @@ public partial class BunnyHopViewModel : ObservableObject
             ActivationKeyName = activationKeyName,
             CadenceMilliseconds = hasActiveProfile
                 ? activeProfile!.JumpInterval.TotalMilliseconds
-                : SelectedCadence.Interval.TotalMilliseconds,
+                : EffectiveSelectedCadence.Interval.TotalMilliseconds,
             JumpCount = JumpCount,
             ActivityText = usesProfiles
                 ? hasActiveProfile
@@ -1607,7 +1766,7 @@ public partial class BunnyHopViewModel : ObservableObject
             AutoComboEnabled = autoComboEnabled,
             AutoComboControlMode = hasActiveProfile
                 ? activeProfile!.StraightComboControlMode
-                : SelectedStraightComboControl.Mode,
+                : EffectiveSelectedStraightComboControl.Mode,
             AutoComboProfileName = trajectoryName,
             AutoComboSensitivity = hasActiveProfile
                 ? activeProfile!.StraightComboSensitivity

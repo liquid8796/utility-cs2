@@ -282,6 +282,133 @@ public sealed class BunnyHopProfileViewModelIntegrationTests
         Assert.All(session.Profiles, profile => Assert.IsType<BunnyHopComboProfile>(profile));
     }
 
+    [Theory]
+    [InlineData("activation")]
+    [InlineData("cadence")]
+    [InlineData("trajectory")]
+    [InlineData("control")]
+    public async Task TransientNullEditorSelection_IsRecoveredAndProfileListenerStillStarts(
+        string selection)
+    {
+        var profile = CreateProfile(
+            "Adaptive",
+            BunnyHopActivationKey.Mouse4,
+            cadenceMilliseconds: 12,
+            StraightComboControlMode.MemoryFeedback,
+            sensitivity: 1.4d,
+            trajectory: BunnyHopComboTrajectoryKind.Momentum,
+            terrain: true);
+        var fixture = new ViewModelFixture(CreateSettings(profile));
+        var viewModel = fixture.ViewModel;
+
+        var selectionException = Record.Exception(() =>
+        {
+            switch (selection)
+            {
+                case "activation":
+                    viewModel.SelectedActivationKey = null!;
+                    break;
+                case "cadence":
+                    viewModel.SelectedCadence = null!;
+                    break;
+                case "trajectory":
+                    viewModel.SelectedStraightComboProfile = null!;
+                    break;
+                case "control":
+                    viewModel.SelectedStraightComboControl = null!;
+                    break;
+                default:
+                    throw new ArgumentOutOfRangeException(nameof(selection), selection, null);
+            }
+        });
+
+        Assert.Null(selectionException);
+        Assert.Equal(profile.ActivationKey, viewModel.SelectedActivationKey.Key);
+        Assert.Equal(profile.JumpInterval, viewModel.SelectedCadence.Interval);
+        Assert.Equal(
+            (int)profile.TrajectoryKind,
+            (int)viewModel.SelectedStraightComboProfile.Kind);
+        Assert.Equal(profile.StraightComboControlMode, viewModel.SelectedStraightComboControl.Mode);
+
+        var startException = await Record.ExceptionAsync(
+            () => viewModel.StartCommand.ExecuteAsync(null));
+
+        Assert.Null(startException);
+        Assert.Equal(1, fixture.ProfileEngine.CallCount);
+        Assert.Equal(0, fixture.LeafEngine.CallCount);
+    }
+
+    [Fact]
+    public async Task Start_WhenPreflightSaveThrows_ContainsFailureCleansUpAndCanRetry()
+    {
+        var profile = CreateProfile("A", BunnyHopActivationKey.Mouse4);
+        var fixture = new ViewModelFixture(CreateSettings(profile));
+        var viewModel = fixture.ViewModel;
+        fixture.Store.NextSaveException = new NullReferenceException("profile-save-test");
+
+        var firstException = await Record.ExceptionAsync(
+            () => viewModel.StartCommand.ExecuteAsync(null));
+
+        Assert.Null(firstException);
+        Assert.Equal(BunnyHopPhase.Failed, viewModel.Phase);
+        Assert.False(viewModel.IsRunning);
+        Assert.False(viewModel.StopCommand.CanExecute(null));
+        Assert.True(viewModel.StartCommand.CanExecute(null));
+        Assert.Equal(0, fixture.ProfileEngine.CallCount);
+        Assert.Contains("profile-save-test", viewModel.StatusMessage);
+
+        var retryException = await Record.ExceptionAsync(
+            () => viewModel.StartCommand.ExecuteAsync(null));
+
+        Assert.Null(retryException);
+        Assert.Equal(1, fixture.ProfileEngine.CallCount);
+        Assert.Equal(BunnyHopPhase.Stopped, viewModel.Phase);
+        Assert.False(viewModel.IsRunning);
+    }
+
+    [Fact]
+    public async Task ProfileUpdate_NullDiagnosticStrings_AreNormalizedToEmpty()
+    {
+        var profile = CreateProfile("Monitor", BunnyHopActivationKey.Mouse4);
+        var fixture = new ViewModelFixture(CreateSettings(profile));
+        fixture.ProfileEngine.UpdateToReport = new BunnyHopUpdate
+        {
+            Phase = BunnyHopPhase.Ready,
+            ConfiguredProfileCount = 1,
+            IsMemoryTelemetryMonitorActive = true,
+            MemoryVelocityX = 123.5d,
+            MemoryFilterStatus = null!,
+            MemoryControllerStatus = null!,
+            MapGeometryDiagnosticCode = null!,
+            CurrentMapName = null!,
+        };
+        fixture.ProfileEngine.HoldOpen = true;
+
+        var session = fixture.ViewModel.StartCommand.ExecuteAsync(null);
+        try
+        {
+            Assert.True(SpinWait.SpinUntil(
+                () => fixture.ViewModel.MemoryVelocityX == 123.5d,
+                TimeSpan.FromSeconds(2)));
+
+            Assert.Equal(string.Empty, fixture.ViewModel.MemoryFilterStatus);
+            Assert.Equal(string.Empty, fixture.ViewModel.MemoryControllerStatus);
+            Assert.Equal(string.Empty, fixture.ViewModel.MapGeometryDiagnosticCode);
+            Assert.Equal(string.Empty, fixture.ViewModel.CurrentMapName);
+
+            var overlay = fixture.ViewModel.BuildOverlayUpdate();
+            Assert.Equal(string.Empty, overlay.MemoryFilterStatus);
+            Assert.Equal(string.Empty, overlay.MemoryControllerStatus);
+            Assert.Equal(string.Empty, overlay.MapGeometryDiagnosticCode);
+            Assert.Equal(string.Empty, overlay.CurrentMapName);
+        }
+        finally
+        {
+            fixture.ProfileEngine.Complete();
+            await session;
+        }
+    }
+
     [Fact]
     public async Task Overlay_UsesRuntimeActiveProfileInsteadOfEditorSelection()
     {
@@ -650,12 +777,21 @@ public sealed class BunnyHopProfileViewModelIntegrationTests
         /// <summary>Đặt null để mô phỏng ổ đĩa không ghi được bản sao lưu.</summary>
         internal string? BackupFileName { get; set; } = "settings-20260825-120000.json";
 
+        /// <summary>Lỗi một lần kế tiếp để kiểm chứng command không làm văng Dispatcher.</summary>
+        internal Exception? NextSaveException { get; set; }
+
         internal AppSettings? LastBackup { get; private set; }
 
         public AppSettings Load() => Current;
 
         public void Save(AppSettings value)
         {
+            if (NextSaveException is { } exception)
+            {
+                NextSaveException = null;
+                throw exception;
+            }
+
             _ = BunnyHopProfileSettingsNormalizer.Normalize(value);
             Current = value;
             SaveCount++;

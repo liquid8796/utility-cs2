@@ -414,6 +414,130 @@ public sealed class AdaptiveMemoryStrafeControllerTests
     }
 
     [Fact]
+    public void ExactCommandTick_TransientGapDoesNotReopenConsumedTick()
+    {
+        var controller = CreateController(minimumSideHoldSteps: 1);
+        var telemetry = ReadyTelemetry() with
+        {
+            RawViewYawDegrees = 0d,
+            UsesExactCommandTick = true,
+            CommandTick = 2_000,
+            EstimatedPhysicsTickInterval = TimeSpan.FromSeconds(1d / 64d),
+        };
+
+        Assert.True(controller.TryCorrect(
+            LeftStep(),
+            telemetry,
+            Timestamp,
+            deliveredCycleOffsetX: 0,
+            out var applied));
+        Assert.NotEqual(0, applied.MouseDeltaX);
+
+        controller.ResetForTelemetryGap();
+        var sameTickAfterGap = telemetry with
+        {
+            SampleTimestamp = Timestamp + 1,
+            NowTimestamp = Timestamp + 1,
+            SampleAccepted = false,
+            Status = GameMovementTelemetryFilterStatus.Duplicate,
+        };
+
+        Assert.True(controller.TryCorrect(
+            RightStep(),
+            sameTickAfterGap,
+            Timestamp + 1,
+            deliveredCycleOffsetX: applied.MouseDeltaX,
+            out var held));
+        Assert.Equal(MovementKeys.None, held.Movement);
+        Assert.Equal(0, held.MouseDeltaX);
+        Assert.Equal(AdaptiveMemoryStrafeStatus.WaitingForFreshTick, controller.LastDecision.Status);
+    }
+
+    [Fact]
+    public void OriginDiscontinuity_EmitsNeutralRebaseAndAdoptsNewRoute()
+    {
+        var controller = CreateController(minimumSideHoldSteps: 1);
+        var tickInterval = TimeSpan.FromSeconds(1d / 64d);
+        var first = ReadyTelemetry() with
+        {
+            RawViewYawDegrees = 0d,
+            HasOriginTelemetry = true,
+            OriginX = 100d,
+            OriginY = 200d,
+            UsesExactCommandTick = true,
+            CommandTick = 10_000,
+            EstimatedPhysicsTickInterval = tickInterval,
+        };
+        Assert.True(controller.TryCorrect(
+            LeftStep(),
+            first,
+            Timestamp,
+            deliveredCycleOffsetX: 0,
+            out _));
+
+        var coherentTimestamp = Timestamp + MillisecondsToTicks(tickInterval.TotalMilliseconds);
+        var coherent = first with
+        {
+            SampleTimestamp = coherentTimestamp,
+            NowTimestamp = coherentTimestamp,
+            OriginX = 105d,
+            CommandTick = 10_001,
+        };
+        Assert.True(controller.TryCorrect(
+            RightStep(),
+            coherent,
+            coherentTimestamp,
+            deliveredCycleOffsetX: 0,
+            out _));
+        Assert.False(controller.LastDecision.RequiresPlannerRebase);
+
+        var teleportedTimestamp = coherentTimestamp + MillisecondsToTicks(tickInterval.TotalMilliseconds);
+        var teleported = coherent with
+        {
+            SampleTimestamp = teleportedTimestamp,
+            NowTimestamp = teleportedTimestamp,
+            RawViewYawDegrees = 35d,
+            ViewYawDegrees = 35d,
+            PredictedViewYawDegrees = 35d,
+            VelocityHeadingDegrees = 35d,
+            PredictedVelocityHeadingDegrees = 35d,
+            OriginX = 4_096d,
+            OriginY = -2_048d,
+            CommandTick = 10_002,
+        };
+        Assert.True(controller.TryCorrect(
+            LeftStep(),
+            teleported,
+            teleportedTimestamp,
+            deliveredCycleOffsetX: 19,
+            out var rebased));
+        Assert.Equal(MovementKeys.None, rebased.Movement);
+        Assert.Equal(0, rebased.MouseDeltaX);
+        Assert.True(controller.LastDecision.RequiresPlannerRebase);
+        Assert.Equal(35d, controller.LastDecision.RouteHeadingDegrees, precision: 8);
+        Assert.Equal(0d, controller.LastDecision.CrossTrackErrorUnits, precision: 8);
+
+        var headingRadians = 35d * (Math.PI / 180d);
+        var resumedTimestamp = teleportedTimestamp + MillisecondsToTicks(tickInterval.TotalMilliseconds);
+        var resumed = teleported with
+        {
+            SampleTimestamp = resumedTimestamp,
+            NowTimestamp = resumedTimestamp,
+            OriginX = teleported.OriginX + (5d * Math.Cos(headingRadians)),
+            OriginY = teleported.OriginY + (5d * Math.Sin(headingRadians)),
+            CommandTick = 10_003,
+        };
+        Assert.True(controller.TryCorrect(
+            RightStep(),
+            resumed,
+            resumedTimestamp,
+            deliveredCycleOffsetX: 0,
+            out _));
+        Assert.False(controller.LastDecision.RequiresPlannerRebase);
+        Assert.InRange(Math.Abs(controller.LastDecision.CrossTrackErrorUnits), 0d, 0.000_001d);
+    }
+
+    [Fact]
     public void BoundedRoute_CorridorUsesObservedYawInsteadOfPhantomDeliveredOffset()
     {
         var controller = CreateController(minimumSideHoldSteps: 1);

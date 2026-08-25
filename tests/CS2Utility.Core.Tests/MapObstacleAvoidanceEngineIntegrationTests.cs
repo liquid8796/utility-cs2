@@ -502,6 +502,11 @@ public sealed class MapObstacleAvoidanceEngineIntegrationTests
 
         public bool TryApplyStep(MovementKeys desired, int horizontalMouseDelta)
         {
+            if (horizontalMouseDelta == 0 || Math.Abs((long)horizontalMouseDelta) > 64L)
+            {
+                throw new ArgumentOutOfRangeException(nameof(horizontalMouseDelta));
+            }
+
             lock (_gate)
             {
                 _current = desired;

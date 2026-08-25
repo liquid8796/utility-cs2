@@ -138,6 +138,8 @@ internal readonly record struct FilteredGameMovementTelemetry
 
     internal bool HasStaminaTelemetry { get; init; }
 
+    internal bool HasOriginTelemetry { get; init; }
+
     internal bool UsesExactCommandTick { get; init; }
 
     internal bool WasSurfing { get; init; }
@@ -149,6 +151,15 @@ internal readonly record struct FilteredGameMovementTelemetry
     internal double GroundSlopeDegrees { get; init; }
 
     internal double Stamina { get; init; }
+
+    /// <summary>
+    /// Coherent previous-simulation origin read from m_vOldOrigin. This anchor is
+    /// preferable to integrating filtered velocity when a controller needs spatial
+    /// route feedback because it cannot accumulate drift across long hop chains.
+    /// </summary>
+    internal double OriginX { get; init; }
+
+    internal double OriginY { get; init; }
 
     internal int CommandTick { get; init; }
 
@@ -186,6 +197,7 @@ internal sealed class GameMovementTelemetryFilter
     private const double YawTimeConstantSeconds = 0.012d;
     private const int DefaultWarmupSamples = 4;
     private const int MaximumCoherentCommandTickGap = 16;
+    private const int MaximumPreservedGroundCommandTicks = 2;
     private const double VerticalPhaseThreshold = 20d;
 
     private readonly TimeSpan _maximumSampleAge;
@@ -233,12 +245,17 @@ internal sealed class GameMovementTelemetryFilter
     private int _lastLandedTick = -1;
     private int _lastJumpTick = -1;
     private int _commandTicksSinceKinematicReset;
+    private bool _hasCoherentLandingCarry;
+    private int _coherentLandingCommandTick = -1;
+    private bool _preserveHorizontalPipelineForCurrentGroundSample;
+    private bool _snapCurrentKinematicsForCurrentSample;
     private long _lastCommandTickTimestamp;
     private double _velocityZ;
     private bool? _isOnGround;
     private bool _hasEnvironmentTelemetry;
     private bool _hasTerrainTelemetry;
     private bool _hasStaminaTelemetry;
+    private bool _hasOriginTelemetry;
     private bool _usesExactCommandTick;
     private bool _preferExactTickForCurrentSample;
     private bool _wasSurfing;
@@ -246,6 +263,8 @@ internal sealed class GameMovementTelemetryFilter
     private double _surfaceFriction;
     private double _groundSlopeDegrees;
     private double _stamina;
+    private double _originX;
+    private double _originY;
     private int _commandTick = -1;
     private double _lastLandedFraction;
     private double _lastJumpFraction;
@@ -360,14 +379,71 @@ internal sealed class GameMovementTelemetryFilter
         var jumpTickAdvanced = hasTickTelemetry &&
                                _hasCommandTick &&
                                environment.LastJumpTick > _lastJumpTick;
-        var resolvedPhase = ResolvePhase(telemetry, phase, landedTickAdvanced);
+        // A subtick jump can advance both event ticks without exposing a sampled
+        // grounded state. Treat that as a zero-ground-tick jump boundary instead
+        // of manufacturing a GroundContact frame from LastLandedTick alone.
+        var zeroGroundTickJump = landedTickAdvanced &&
+                                 jumpTickAdvanced &&
+                                 telemetry.IsOnGround == false &&
+                                 phase is not (GameMovementTelemetryPhase.GroundContact or GameMovementTelemetryPhase.Grounded);
+        var resolvedPhase = ResolvePhase(
+            telemetry,
+            phase,
+            landedTickAdvanced && !zeroGroundTickJump);
         _verticalPhase = ResolveVerticalPhase(telemetry, resolvedPhase);
         _isJumpBoundary = jumpTickAdvanced && resolvedPhase != GameMovementTelemetryPhase.GroundContact;
+
+        var commandDelta = hasTickTelemetry && _hasCommandTick
+            ? environment.CommandTick - _lastCommandTick
+            : int.MaxValue;
+        var wasHorizontallyReady = hasTickTelemetry &&
+                                   _lastTimestamp > 0 &&
+                                   BuildSnapshot(
+                                       nowTimestamp,
+                                       GameMovementTelemetryPhase.Airborne,
+                                       GameMovementTelemetryFilterStatus.Ready,
+                                       sampleAccepted: false).IsReady;
+        if (resolvedPhase == GameMovementTelemetryPhase.GroundContact &&
+            landedTickAdvanced &&
+            wasHorizontallyReady &&
+            commandDelta is >= 0 and <= MaximumPreservedGroundCommandTicks)
+        {
+            BeginCoherentLandingCarry(environment.CommandTick);
+        }
+        else if (zeroGroundTickJump &&
+                 wasHorizontallyReady &&
+                 commandDelta is >= 0 and <= MaximumPreservedGroundCommandTicks)
+        {
+            BeginCoherentLandingCarry(environment.CommandTick);
+            ResetLandingDerivatives();
+            _landingSequence++;
+        }
+
+        var carryAgeTicks = hasTickTelemetry && _hasCoherentLandingCarry
+            ? environment.CommandTick - _coherentLandingCommandTick
+            : int.MaxValue;
+        var coherentCarryInWindow = carryAgeTicks is >= 0 and <= MaximumPreservedGroundCommandTicks;
+        _preserveHorizontalPipelineForCurrentGroundSample =
+            resolvedPhase is GameMovementTelemetryPhase.GroundContact or GameMovementTelemetryPhase.Grounded &&
+            coherentCarryInWindow;
+        var resumeCoherentLandingCarry = _isJumpBoundary && coherentCarryInWindow;
+        if (zeroGroundTickJump && resumeCoherentLandingCarry)
+        {
+            // There is no sampled ground frame to reseed from. Drop the two-air-
+            // sample median history so the same coherent jump sample is checked
+            // against the previous state, then adopted without pre-contact lag.
+            PrepareCoherentJumpBoundary();
+        }
+
         if (_isJumpBoundary)
         {
-            // Bắt đầu một jump mới loại toàn bộ đạo hàm từ mặt đất, nhưng giữ
-            // phase/frequency của command tick nếu chuỗi tick vẫn coherent.
-            ResetState(preserveTickSynchronization: true);
+            if (!resumeCoherentLandingCarry)
+            {
+                // Không có landing carry ngắn và coherent: jump boundary phải
+                // fail closed và warm-up lại như trước.
+                ResetState(preserveTickSynchronization: true);
+            }
+
             _verticalPhase = ResolveVerticalPhase(telemetry, resolvedPhase);
             _isJumpBoundary = true;
         }
@@ -403,6 +479,7 @@ internal sealed class GameMovementTelemetryFilter
 
         FilteredGameMovementTelemetry result;
         _preferExactTickForCurrentSample = hasTickTelemetry;
+        _snapCurrentKinematicsForCurrentSample = resumeCoherentLandingCarry;
         try
         {
             result = Observe(
@@ -416,6 +493,8 @@ internal sealed class GameMovementTelemetryFilter
         finally
         {
             _preferExactTickForCurrentSample = false;
+            _preserveHorizontalPipelineForCurrentGroundSample = false;
+            _snapCurrentKinematicsForCurrentSample = false;
         }
 
         ApplyEnvironmentTelemetry(telemetry, sampleTimestamp);
@@ -427,6 +506,11 @@ internal sealed class GameMovementTelemetryFilter
             _wasAirborne = !telemetry.IsOnGround.Value;
         }
 
+        if (resumeCoherentLandingCarry)
+        {
+            EndCoherentLandingCarry();
+        }
+
         var preferredStatus = commandGap && result.SampleAccepted
             ? GameMovementTelemetryFilterStatus.CommandTickGap
             : _isJumpBoundary && result.SampleAccepted
@@ -434,7 +518,10 @@ internal sealed class GameMovementTelemetryFilter
                 : result.Status;
         if (_lastTimestamp > 0)
         {
-            return BuildSnapshot(nowTimestamp, resolvedPhase, preferredStatus, result.SampleAccepted);
+            return BuildSnapshot(nowTimestamp, resolvedPhase, preferredStatus, result.SampleAccepted) with
+            {
+                ShouldRebase = result.ShouldRebase,
+            };
         }
 
         return DecorateEnvironment(result with { Status = preferredStatus });
@@ -466,6 +553,24 @@ internal sealed class GameMovementTelemetryFilter
 
         if (phase == GameMovementTelemetryPhase.GroundContact)
         {
+            if (_preserveHorizontalPipelineForCurrentGroundSample && _lastTimestamp > 0)
+            {
+                ReseedCoherentGroundKinematics(
+                    velocityX,
+                    velocityY,
+                    viewYawDegrees,
+                    sampleTimestamp);
+                _landingSequence++;
+                return BuildSnapshot(
+                    nowTimestamp,
+                    phase,
+                    GameMovementTelemetryFilterStatus.GroundContact,
+                    sampleAccepted: false) with
+                {
+                    ShouldRebase = true,
+                };
+            }
+
             ResetState(preserveTickSynchronization: true);
             _landingSequence++;
             return Empty(
@@ -478,6 +583,20 @@ internal sealed class GameMovementTelemetryFilter
 
         if (phase == GameMovementTelemetryPhase.Grounded)
         {
+            if (_preserveHorizontalPipelineForCurrentGroundSample && _lastTimestamp > 0)
+            {
+                ReseedCoherentGroundKinematics(
+                    velocityX,
+                    velocityY,
+                    viewYawDegrees,
+                    sampleTimestamp);
+                return BuildSnapshot(
+                    nowTimestamp,
+                    phase,
+                    GameMovementTelemetryFilterStatus.Grounded,
+                    sampleAccepted: false);
+            }
+
             ResetState(preserveTickSynchronization: true);
             return Empty(
                 GameMovementTelemetryFilterStatus.Grounded,
@@ -604,11 +723,16 @@ internal sealed class GameMovementTelemetryFilter
             _minimumVelocityOutlierDistance,
             _maximumAcceleration * effectiveKinematicSeconds);
         var innovationRatio = Math.Clamp(velocityInnovation / innovationBudget, 0d, 1d);
-        var velocityAlpha = Math.Clamp(
-            (1d - Math.Exp(-deltaSeconds / VelocityTimeConstantSeconds)) * (1d - (0.35d * innovationRatio)),
-            0.08d,
-            0.72d);
-        var yawAlpha = Math.Clamp(1d - Math.Exp(-deltaSeconds / YawTimeConstantSeconds), 0.12d, 0.85d);
+        var velocityAlpha = _snapCurrentKinematicsForCurrentSample
+            ? 1d
+            : Math.Clamp(
+                (1d - Math.Exp(-deltaSeconds / VelocityTimeConstantSeconds)) *
+                (1d - (0.35d * innovationRatio)),
+                0.08d,
+                0.72d);
+        var yawAlpha = _snapCurrentKinematicsForCurrentSample
+            ? 1d
+            : Math.Clamp(1d - Math.Exp(-deltaSeconds / YawTimeConstantSeconds), 0.12d, 0.85d);
         var nextVelocityX = Lerp(_velocityX, candidateVelocityX, velocityAlpha);
         var nextVelocityY = Lerp(_velocityY, candidateVelocityY, velocityAlpha);
         var nextYawUnwrapped = Lerp(_viewYawUnwrapped, candidateYawUnwrapped, yawAlpha);
@@ -619,8 +743,12 @@ internal sealed class GameMovementTelemetryFilter
         var accelerationCandidateX = (nextVelocityX - _velocityX) / deltaSeconds;
         var accelerationCandidateY = (nextVelocityY - _velocityY) / deltaSeconds;
         var accelerationAlpha = Math.Clamp(velocityAlpha * 0.75d, 0.08d, 0.55d);
-        var nextAccelerationX = Lerp(_accelerationX, accelerationCandidateX, accelerationAlpha);
-        var nextAccelerationY = Lerp(_accelerationY, accelerationCandidateY, accelerationAlpha);
+        var nextAccelerationX = _snapCurrentKinematicsForCurrentSample
+            ? 0d
+            : Lerp(_accelerationX, accelerationCandidateX, accelerationAlpha);
+        var nextAccelerationY = _snapCurrentKinematicsForCurrentSample
+            ? 0d
+            : Lerp(_accelerationY, accelerationCandidateY, accelerationAlpha);
         var accelerationMagnitude = Magnitude(nextAccelerationX, nextAccelerationY);
         if (accelerationMagnitude > _maximumAcceleration)
         {
@@ -635,8 +763,12 @@ internal sealed class GameMovementTelemetryFilter
             return RejectAndReset(GameMovementTelemetryFilterStatus.JerkOutlier, sampleTimestamp, nowTimestamp, phase);
         }
 
-        var nextYawRate = Lerp(_viewYawRate, (nextYawUnwrapped - _viewYawUnwrapped) / deltaSeconds, 0.4d);
-        var nextHeadingRate = Lerp(_headingRate, (nextHeadingUnwrapped - _headingUnwrapped) / deltaSeconds, 0.4d);
+        var nextYawRate = _snapCurrentKinematicsForCurrentSample
+            ? 0d
+            : Lerp(_viewYawRate, (nextYawUnwrapped - _viewYawUnwrapped) / deltaSeconds, 0.4d);
+        var nextHeadingRate = _snapCurrentKinematicsForCurrentSample
+            ? 0d
+            : Lerp(_headingRate, (nextHeadingUnwrapped - _headingUnwrapped) / deltaSeconds, 0.4d);
         if (Math.Abs(nextYawRate) > _maximumYawRate || Math.Abs(nextHeadingRate) > _maximumHeadingRate)
         {
             return RejectAndReset(GameMovementTelemetryFilterStatus.AngularOutlier, sampleTimestamp, nowTimestamp, phase);
@@ -648,12 +780,14 @@ internal sealed class GameMovementTelemetryFilter
         _velocityY = nextVelocityY;
         _accelerationX = nextAccelerationX;
         _accelerationY = nextAccelerationY;
-        _jerkMagnitude = Lerp(_jerkMagnitude, jerkCandidate, 0.25d);
+        _jerkMagnitude = _snapCurrentKinematicsForCurrentSample
+            ? 0d
+            : Lerp(_jerkMagnitude, jerkCandidate, 0.25d);
         _viewYawUnwrapped = nextYawUnwrapped;
         _headingUnwrapped = nextHeadingUnwrapped;
         _viewYawRate = nextYawRate;
         _headingRate = nextHeadingRate;
-        _lastInnovationRatio = innovationRatio;
+        _lastInnovationRatio = _snapCurrentKinematicsForCurrentSample ? 0d : innovationRatio;
         _lastTimestamp = sampleTimestamp;
         _acceptedSamples = Math.Min(int.MaxValue, _acceptedSamples + 1);
         ShiftRawHistory(velocityX, velocityY, yawNormalized, rawYawUnwrapped, rawHeadingNormalized);
@@ -753,11 +887,14 @@ internal sealed class GameMovementTelemetryFilter
         _hasEnvironmentTelemetry = telemetry.Environment.HasValue;
         _hasTerrainTelemetry = false;
         _hasStaminaTelemetry = false;
+        _hasOriginTelemetry = false;
         _usesExactCommandTick = false;
         _wasSurfing = false;
         _surfaceFriction = 0d;
         _groundSlopeDegrees = 0d;
         _stamina = 0d;
+        _originX = 0d;
+        _originY = 0d;
         _commandTick = -1;
         _lastLandedFraction = 0d;
         _lastJumpFraction = 0d;
@@ -769,6 +906,15 @@ internal sealed class GameMovementTelemetryFilter
         }
 
         _wasSurfing = environment.WasSurfing;
+        if (environment.HasOldOrigin &&
+            double.IsFinite(environment.OldOriginX) &&
+            double.IsFinite(environment.OldOriginY))
+        {
+            _hasOriginTelemetry = true;
+            _originX = environment.OldOriginX;
+            _originY = environment.OldOriginY;
+        }
+
         if (environment.HasGroundSurface)
         {
             // Reader xác minh một normal hữu hạn, nhưng không bắt buộc đúng unit.
@@ -862,12 +1008,15 @@ internal sealed class GameMovementTelemetryFilter
             HasEnvironmentTelemetry = _hasEnvironmentTelemetry,
             HasTerrainTelemetry = _hasTerrainTelemetry,
             HasStaminaTelemetry = _hasStaminaTelemetry,
+            HasOriginTelemetry = _hasOriginTelemetry,
             UsesExactCommandTick = _usesExactCommandTick,
             WasSurfing = _wasSurfing,
             IsJumpBoundary = _isJumpBoundary,
             SurfaceFriction = _surfaceFriction,
             GroundSlopeDegrees = _groundSlopeDegrees,
             Stamina = _stamina,
+            OriginX = _originX,
+            OriginY = _originY,
             CommandTick = _commandTick,
             LastLandedTick = _lastLandedTick,
             LastLandedFraction = _lastLandedFraction,
@@ -921,6 +1070,71 @@ internal sealed class GameMovementTelemetryFilter
         _rawPreviousYawUnwrapped = yawUnwrapped;
         _rawPreviousHeadingNormalized = headingNormalized;
         _rawHistoryCount = Math.Min(2, _rawHistoryCount + 1);
+    }
+
+    private void BeginCoherentLandingCarry(int commandTick)
+    {
+        _hasCoherentLandingCarry = true;
+        _coherentLandingCommandTick = commandTick;
+    }
+
+    private void EndCoherentLandingCarry()
+    {
+        _hasCoherentLandingCarry = false;
+        _coherentLandingCommandTick = -1;
+    }
+
+    private void ReseedCoherentGroundKinematics(
+        double velocityX,
+        double velocityY,
+        double viewYawDegrees,
+        long sampleTimestamp)
+    {
+        var yawNormalized = NormalizeDegrees(viewYawDegrees);
+        var yawUnwrapped = _viewYawUnwrapped +
+                           NormalizeDegrees(yawNormalized - NormalizeDegrees(_viewYawUnwrapped));
+        var headingNormalized = RadiansToDegrees(Math.Atan2(velocityY, velocityX));
+        var headingUnwrapped = _headingUnwrapped +
+                               NormalizeDegrees(headingNormalized - NormalizeDegrees(_headingUnwrapped));
+
+        _lastTimestamp = sampleTimestamp;
+        _lastVelocityChangeTimestamp = sampleTimestamp;
+        // Do not let either pre-contact sample participate in the first two
+        // post-jump median windows. Exact tick/warm-count synchronization stays
+        // intact; only the horizontal seed and derivatives are replaced.
+        _rawHistoryCount = 0;
+        _rawOlderX = 0d;
+        _rawOlderY = 0d;
+        _rawOlderYawUnwrapped = 0d;
+        _rawPreviousX = velocityX;
+        _rawPreviousY = velocityY;
+        _rawPreviousYawNormalized = yawNormalized;
+        _rawPreviousYawUnwrapped = yawUnwrapped;
+        _rawPreviousHeadingNormalized = headingNormalized;
+        _velocityX = velocityX;
+        _velocityY = velocityY;
+        _viewYawUnwrapped = yawUnwrapped;
+        _headingUnwrapped = headingUnwrapped;
+        ResetLandingDerivatives();
+    }
+
+    private void PrepareCoherentJumpBoundary()
+    {
+        _rawHistoryCount = 0;
+        _rawOlderX = 0d;
+        _rawOlderY = 0d;
+        _rawOlderYawUnwrapped = 0d;
+        ResetLandingDerivatives();
+    }
+
+    private void ResetLandingDerivatives()
+    {
+        _accelerationX = 0d;
+        _accelerationY = 0d;
+        _jerkMagnitude = 0d;
+        _viewYawRate = 0d;
+        _headingRate = 0d;
+        _lastInnovationRatio = 0d;
     }
 
     private void UpdatePhysicsTickEstimate(double velocityX, double velocityY, long sampleTimestamp)
@@ -1163,17 +1377,24 @@ internal sealed class GameMovementTelemetryFilter
         _tickConfidence = 0d;
         _lastInnovationRatio = 0d;
         _commandTicksSinceKinematicReset = 0;
+        _hasCoherentLandingCarry = false;
+        _coherentLandingCommandTick = -1;
+        _preserveHorizontalPipelineForCurrentGroundSample = false;
+        _snapCurrentKinematicsForCurrentSample = false;
         _velocityZ = 0d;
         _isOnGround = null;
         _hasEnvironmentTelemetry = false;
         _hasTerrainTelemetry = false;
         _hasStaminaTelemetry = false;
+        _hasOriginTelemetry = false;
         _usesExactCommandTick = false;
         _wasSurfing = false;
         _isJumpBoundary = false;
         _surfaceFriction = 0d;
         _groundSlopeDegrees = 0d;
         _stamina = 0d;
+        _originX = 0d;
+        _originY = 0d;
         _commandTick = -1;
         _lastLandedFraction = 0d;
         _lastJumpFraction = 0d;

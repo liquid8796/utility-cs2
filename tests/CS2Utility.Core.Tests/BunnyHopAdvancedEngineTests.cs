@@ -1281,7 +1281,7 @@ public sealed class BunnyHopAdvancedEngineTests
     }
 
     [Fact]
-    public async Task StraightCombo_MemoryFeedbackUsesNeutralYawAlignmentAfterPhysicalHandoff()
+    public async Task StraightCombo_MemoryFeedbackUsesMovementOnlyNeutralHandoff()
     {
         var input = new FakeInputState
         {
@@ -1326,11 +1326,14 @@ public sealed class BunnyHopAdvancedEngineTests
             update.StraightComboPhase == StraightComboPhase.PhysicalSteeringLeft));
         await WaitUntilAsync(() => updates.Items.Any(static update =>
             update.StraightComboPhase == StraightComboPhase.ResumingAutomatic));
-        var resumeIndex = movement.ComboSteps.Count;
+        var comboStepsAtResume = movement.ComboSteps.Count;
 
-        await WaitUntilAsync(() => movement.ComboSteps.Count > resumeIndex);
+        await WaitUntilAsync(() => updates.Items.Any(static update =>
+            update.StraightComboPhase == StraightComboPhase.RouteAligning));
+        await WaitUntilAsync(() => movement.ComboSteps.Count > comboStepsAtResume);
 
-        Assert.Equal(MovementKeys.None, movement.ComboSteps.ToArray()[resumeIndex].Movement);
+        Assert.DoesNotContain(movement.ComboSteps, static step => step.DeltaX == 0);
+        Assert.False(session.IsCompleted);
 
         await cancellation.CancelAsync();
         Assert.Equal(BunnyHopOutcome.Stopped, await session);
@@ -2279,6 +2282,11 @@ public sealed class BunnyHopAdvancedEngineTests
 
         public bool TryApplyStep(MovementKeys desired, int horizontalMouseDelta)
         {
+            if (horizontalMouseDelta == 0 || Math.Abs((long)horizontalMouseDelta) > 64L)
+            {
+                throw new ArgumentOutOfRangeException(nameof(horizontalMouseDelta));
+            }
+
             lock (_gate)
             {
                 if (FailComboStep)

@@ -35,6 +35,56 @@ public sealed class GameMovementTelemetryFilterTests
     }
 
     [Fact]
+    public void CoherentOldOrigin_IsExposedForSpatialRouteFeedback()
+    {
+        var filter = CreateFilter();
+        var environment = new GameMovementEnvironmentTelemetry(
+            fallVelocity: 0d,
+            groundNormalX: 0d,
+            groundNormalY: 0d,
+            groundNormalZ: 1d,
+            surfaceFriction: 1d,
+            stamina: 0d,
+            oldOriginZ: 12d,
+            commandTick: 100,
+            lastLandedTick: 90,
+            lastLandedFraction: 0.25d,
+            lastJumpTick: 95,
+            lastJumpFraction: 0.5d,
+            maxJumpHeightLastJump: 57d,
+            velocityMultiplierAtJumpStart: 1d,
+            wasSurfing: false,
+            hasOldOrigin: true,
+            oldOriginX: 123.5d,
+            oldOriginY: -456.25d);
+        var telemetry = new GameMovementTelemetry(
+            300d,
+            0d,
+            100d,
+            viewYawDegrees: 0d,
+            isOnGround: false,
+            environment);
+
+        var first = filter.Observe(
+            telemetry,
+            Epoch,
+            Epoch,
+            GameMovementTelemetryPhase.Airborne);
+        var duplicate = filter.Observe(
+            telemetry,
+            Epoch + MillisecondsToTicks(4d),
+            Epoch + MillisecondsToTicks(4d),
+            GameMovementTelemetryPhase.Airborne);
+
+        Assert.True(first.HasOriginTelemetry);
+        Assert.Equal(123.5d, first.OriginX);
+        Assert.Equal(-456.25d, first.OriginY);
+        Assert.True(duplicate.HasOriginTelemetry);
+        Assert.Equal(123.5d, duplicate.OriginX);
+        Assert.Equal(-456.25d, duplicate.OriginY);
+    }
+
+    [Fact]
     public void CircularYaw_UnwrapsAcrossBoundaryWithoutFalseAngularSpike()
     {
         var filter = CreateFilter();
@@ -392,6 +442,321 @@ public sealed class GameMovementTelemetryFilterTests
         Assert.True(contact.LandingTimingConfidence > 0.8d);
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void ReadyExactTickPipeline_ResumesReadyAcrossZeroToTwoGroundTicks(int groundTicks)
+    {
+        var filter = CreateFilter();
+        const int firstCommandTick = 1_000;
+        var ready = WarmExactTicks(filter, firstCommandTick);
+
+        Assert.True(ready.IsReady);
+        var landingCommandTick = firstCommandTick + 5;
+        for (var groundIndex = 0; groundIndex < groundTicks; groundIndex++)
+        {
+            var commandTick = landingCommandTick + groundIndex;
+            var timestamp = ExactTickTimestamp(commandTick - firstCommandTick);
+            var ground = filter.Observe(
+                TelemetryWithEnvironment(
+                    commandTick,
+                    lastLandedTick: landingCommandTick,
+                    lastJumpTick: firstCommandTick - 5,
+                    velocityX: 300d,
+                    velocityZ: 0d,
+                    onGround: true),
+                timestamp,
+                timestamp);
+
+            Assert.False(ground.IsReady);
+            Assert.False(ground.SampleAccepted);
+            Assert.Equal(0d, ground.AccelerationMagnitude);
+            Assert.Equal(0d, ground.JerkMagnitude);
+            Assert.Equal(0d, ground.ViewYawRateDegreesPerSecond);
+            Assert.Equal(0d, ground.HeadingRateDegreesPerSecond);
+            Assert.Equal(
+                groundIndex == 0
+                    ? GameMovementTelemetryFilterStatus.GroundContact
+                    : GameMovementTelemetryFilterStatus.Grounded,
+                ground.Status);
+            Assert.Equal(groundIndex == 0, ground.ShouldRebase);
+        }
+
+        var jumpCommandTick = landingCommandTick + groundTicks;
+        var jumpTimestamp = ExactTickTimestamp(jumpCommandTick - firstCommandTick);
+        var jump = filter.Observe(
+            TelemetryWithEnvironment(
+                jumpCommandTick,
+                lastLandedTick: landingCommandTick,
+                lastJumpTick: jumpCommandTick,
+                velocityX: 300d,
+                velocityZ: 120d,
+                onGround: false),
+            jumpTimestamp,
+            jumpTimestamp);
+
+        Assert.True(jump.IsReady);
+        Assert.True(jump.SampleAccepted);
+        Assert.True(jump.IsJumpBoundary);
+        Assert.Equal(GameMovementTelemetryFilterStatus.JumpBoundary, jump.Status);
+        Assert.Equal(6, jump.AcceptedSampleCount);
+        Assert.Equal(1, jump.LandingSequence);
+    }
+
+    [Fact]
+    public void CoherentGroundContact_ResetsPreviouslyNonZeroDerivatives()
+    {
+        var filter = CreateFilter();
+        FilteredGameMovementTelemetry ready = default;
+        for (var index = 0; index < 6; index++)
+        {
+            var timestamp = ExactTickTimestamp(index);
+            ready = filter.Observe(
+                TelemetryWithEnvironment(
+                    2_000 + index,
+                    lastLandedTick: 1_990,
+                    lastJumpTick: 1_995,
+                    velocityX: 300d + index,
+                    velocityZ: -100d,
+                    onGround: false,
+                    viewYawDegrees: index * 0.25d),
+                timestamp,
+                timestamp);
+        }
+
+        Assert.True(ready.IsReady);
+        Assert.True(ready.AccelerationMagnitude > 0d);
+        Assert.True(ready.ViewYawRateDegreesPerSecond > 0d);
+
+        var contactTimestamp = ExactTickTimestamp(6);
+        var contact = filter.Observe(
+            TelemetryWithEnvironment(
+                2_006,
+                lastLandedTick: 2_006,
+                lastJumpTick: 1_995,
+                velocityX: 305d,
+                velocityZ: 0d,
+                onGround: true,
+                viewYawDegrees: 1.25d),
+            contactTimestamp,
+            contactTimestamp);
+
+        Assert.False(contact.IsReady);
+        Assert.Equal(GameMovementTelemetryFilterStatus.GroundContact, contact.Status);
+        Assert.Equal(0d, contact.AccelerationX);
+        Assert.Equal(0d, contact.AccelerationY);
+        Assert.Equal(0d, contact.JerkMagnitude);
+        Assert.Equal(0d, contact.ViewYawRateDegreesPerSecond);
+        Assert.Equal(0d, contact.HeadingRateDegreesPerSecond);
+    }
+
+    [Fact]
+    public void CoherentJumpBoundary_AdoptsPostLandingSpeedAndHeadingWithoutStaleMedian()
+    {
+        var filter = CreateFilter();
+        const int firstCommandTick = 2_500;
+        Assert.True(WarmExactTicks(filter, firstCommandTick).IsReady);
+
+        const int landingCommandTick = firstCommandTick + 5;
+        var contactTimestamp = ExactTickTimestamp(5);
+        var contact = filter.Observe(
+            TelemetryWithEnvironment(
+                landingCommandTick,
+                landingCommandTick,
+                firstCommandTick - 5,
+                velocityX: 300d,
+                velocityZ: 0d,
+                onGround: true),
+            contactTimestamp,
+            contactTimestamp);
+        Assert.Equal(GameMovementTelemetryFilterStatus.GroundContact, contact.Status);
+
+        const double postLandingSpeed = 230d;
+        const double postLandingHeadingDegrees = 10d;
+        var headingRadians = postLandingHeadingDegrees * (Math.PI / 180d);
+        var jumpCommandTick = landingCommandTick + 1;
+        var jumpTimestamp = ExactTickTimestamp(6);
+        var jump = filter.Observe(
+            new GameMovementTelemetry(
+                postLandingSpeed * Math.Cos(headingRadians),
+                postLandingSpeed * Math.Sin(headingRadians),
+                velocityZ: 120d,
+                viewYawDegrees: postLandingHeadingDegrees,
+                isOnGround: false,
+                Environment(jumpCommandTick, landingCommandTick, jumpCommandTick)),
+            jumpTimestamp,
+            jumpTimestamp);
+
+        Assert.True(jump.IsReady);
+        Assert.Equal(GameMovementTelemetryFilterStatus.JumpBoundary, jump.Status);
+        Assert.InRange(jump.HorizontalSpeed, 229.999d, 230.001d);
+        Assert.InRange(jump.VelocityHeadingDegrees, 9.999d, 10.001d);
+        Assert.InRange(jump.PredictedHorizontalSpeed, 229.999d, 230.001d);
+        Assert.InRange(jump.PredictedVelocityHeadingDegrees, 9.999d, 10.001d);
+        Assert.Equal(0d, jump.AccelerationMagnitude);
+        Assert.Equal(0d, jump.JerkMagnitude);
+        Assert.Equal(0d, jump.ViewYawRateDegreesPerSecond);
+        Assert.Equal(0d, jump.HeadingRateDegreesPerSecond);
+    }
+
+    [Fact]
+    public void GroundDwellBeyondTwoCommandTicks_DiscardsLandingCarryAndWarmsUpAgain()
+    {
+        var filter = CreateFilter();
+        const int firstCommandTick = 3_000;
+        Assert.True(WarmExactTicks(filter, firstCommandTick).IsReady);
+
+        const int landingCommandTick = firstCommandTick + 5;
+        for (var groundIndex = 0; groundIndex <= 3; groundIndex++)
+        {
+            var commandTick = landingCommandTick + groundIndex;
+            var timestamp = ExactTickTimestamp(commandTick - firstCommandTick);
+            var ground = filter.Observe(
+                TelemetryWithEnvironment(
+                    commandTick,
+                    landingCommandTick,
+                    firstCommandTick - 5,
+                    300d,
+                    0d,
+                    true),
+                timestamp,
+                timestamp);
+            Assert.False(ground.IsReady);
+        }
+
+        var jumpCommandTick = landingCommandTick + 4;
+        var jumpTimestamp = ExactTickTimestamp(jumpCommandTick - firstCommandTick);
+        var jump = filter.Observe(
+            TelemetryWithEnvironment(
+                jumpCommandTick,
+                landingCommandTick,
+                jumpCommandTick,
+                300d,
+                120d,
+                false),
+            jumpTimestamp,
+            jumpTimestamp);
+
+        Assert.False(jump.IsReady);
+        Assert.True(jump.SampleAccepted);
+        Assert.Equal(GameMovementTelemetryFilterStatus.JumpBoundary, jump.Status);
+        Assert.Equal(1, jump.AcceptedSampleCount);
+    }
+
+    [Fact]
+    public void LandingCarry_CommandRegressionGapAndAirborneOutlier_FailClosed()
+    {
+        const int firstCommandTick = 4_000;
+
+        var regressionFilter = CreateFilter();
+        Assert.True(WarmExactTicks(regressionFilter, firstCommandTick).IsReady);
+        ObserveGroundContact(regressionFilter, firstCommandTick, firstCommandTick + 5);
+        var regressionTimestamp = ExactTickTimestamp(6);
+        var regression = regressionFilter.Observe(
+            TelemetryWithEnvironment(
+                firstCommandTick + 4,
+                firstCommandTick + 5,
+                firstCommandTick - 5,
+                300d,
+                0d,
+                true),
+            regressionTimestamp,
+            regressionTimestamp);
+        Assert.Equal(GameMovementTelemetryFilterStatus.CommandTickRegression, regression.Status);
+        Assert.False(regression.IsReady);
+
+        var gapFilter = CreateFilter();
+        Assert.True(WarmExactTicks(gapFilter, firstCommandTick).IsReady);
+        ObserveGroundContact(gapFilter, firstCommandTick, firstCommandTick + 5);
+        var gapCommandTick = firstCommandTick + 22;
+        var gapTimestamp = ExactTickTimestamp(6);
+        var gap = gapFilter.Observe(
+            TelemetryWithEnvironment(
+                gapCommandTick,
+                firstCommandTick + 5,
+                gapCommandTick,
+                300d,
+                120d,
+                false),
+            gapTimestamp,
+            gapTimestamp);
+        Assert.Equal(GameMovementTelemetryFilterStatus.CommandTickGap, gap.Status);
+        Assert.False(gap.IsReady);
+        Assert.Equal(1, gap.AcceptedSampleCount);
+
+        var outlierFilter = CreateFilter();
+        Assert.True(WarmExactTicks(outlierFilter, firstCommandTick).IsReady);
+        ObserveGroundContact(outlierFilter, firstCommandTick, firstCommandTick + 5);
+        var outlierCommandTick = firstCommandTick + 6;
+        var outlierTimestamp = ExactTickTimestamp(6);
+        var outlier = outlierFilter.Observe(
+            TelemetryWithEnvironment(
+                outlierCommandTick,
+                firstCommandTick + 5,
+                outlierCommandTick,
+                1_200d,
+                120d,
+                false),
+            outlierTimestamp,
+            outlierTimestamp);
+        Assert.Contains(
+            outlier.Status,
+            new[]
+            {
+                GameMovementTelemetryFilterStatus.VelocityOutlier,
+                GameMovementTelemetryFilterStatus.AccelerationOutlier,
+            });
+        Assert.False(outlier.IsReady);
+        Assert.False(outlier.SampleAccepted);
+    }
+
+    [Fact]
+    public void StaleRejection_ClearsPreviouslyDecoratedOrigin()
+    {
+        var filter = CreateFilter();
+        var environment = new GameMovementEnvironmentTelemetry(
+            fallVelocity: 0d,
+            groundNormalX: 0d,
+            groundNormalY: 0d,
+            groundNormalZ: 1d,
+            surfaceFriction: 1d,
+            stamina: 0d,
+            oldOriginZ: 0d,
+            commandTick: 100,
+            lastLandedTick: 90,
+            lastLandedFraction: 0.25d,
+            lastJumpTick: 95,
+            lastJumpFraction: 0.5d,
+            maxJumpHeightLastJump: 57d,
+            velocityMultiplierAtJumpStart: 1d,
+            wasSurfing: false,
+            hasOldOrigin: true,
+            oldOriginX: 321d,
+            oldOriginY: -654d);
+        var decorated = filter.Observe(
+            new GameMovementTelemetry(300d, 0d, 100d, 0d, false, environment),
+            Epoch,
+            Epoch);
+        Assert.True(decorated.HasOriginTelemetry);
+
+        var staleTimestamp = Epoch + MillisecondsToTicks(4d);
+        var stale = filter.Observe(
+            300d,
+            0d,
+            0d,
+            staleTimestamp,
+            staleTimestamp + MillisecondsToTicks(51d));
+        Assert.Equal(GameMovementTelemetryFilterStatus.Stale, stale.Status);
+
+        var recoveryTimestamp = Epoch + MillisecondsToTicks(60d);
+        var recovery = filter.Observe(300d, 0d, 0d, recoveryTimestamp, recoveryTimestamp);
+        Assert.False(recovery.HasOriginTelemetry);
+        Assert.Equal(0d, recovery.OriginX);
+        Assert.Equal(0d, recovery.OriginY);
+        Assert.Equal(1, recovery.AcceptedSampleCount);
+    }
+
     [Fact]
     public void TerrainNormal_IsNormalizedBeforeSlopeIsExposed()
     {
@@ -417,8 +782,13 @@ public sealed class GameMovementTelemetryFilterTests
         WarmSteady(filter);
         var telemetry = new GameMovementTelemetry(300d, 0d, 0d);
         var timestamp = Epoch + MillisecondsToTicks(24d);
-        _ = filter.Observe(telemetry, timestamp, timestamp);
-        _ = filter.Observe(telemetry, timestamp, timestamp);
+        // Cross the tiered-JIT promotion threshold before taking the per-thread
+        // allocation baseline; otherwise a concurrent full-suite run can charge
+        // runtime bookkeeping to the measured loop even though Observe is zero-GC.
+        for (var index = 0; index < 256; index++)
+        {
+            _ = filter.Observe(telemetry, timestamp, timestamp);
+        }
 
         var before = GC.GetAllocatedBytesForCurrentThread();
         double sink = 0d;
@@ -454,14 +824,59 @@ public sealed class GameMovementTelemetryFilterTests
         int lastJumpTick,
         double velocityX,
         double velocityZ,
-        bool onGround) =>
+        bool onGround,
+        double viewYawDegrees = 0d) =>
         new(
             velocityX,
             0d,
             velocityZ,
-            viewYawDegrees: 0d,
+            viewYawDegrees,
             isOnGround: onGround,
             environment: Environment(commandTick, lastLandedTick, lastJumpTick));
+
+    private static FilteredGameMovementTelemetry WarmExactTicks(
+        GameMovementTelemetryFilter filter,
+        int firstCommandTick)
+    {
+        FilteredGameMovementTelemetry result = default;
+        for (var index = 0; index < 5; index++)
+        {
+            var timestamp = ExactTickTimestamp(index);
+            result = filter.Observe(
+                TelemetryWithEnvironment(
+                    firstCommandTick + index,
+                    firstCommandTick - 10,
+                    firstCommandTick - 5,
+                    300d,
+                    -100d,
+                    false),
+                timestamp,
+                timestamp);
+        }
+
+        return result;
+    }
+
+    private static FilteredGameMovementTelemetry ObserveGroundContact(
+        GameMovementTelemetryFilter filter,
+        int firstCommandTick,
+        int landingCommandTick)
+    {
+        var timestamp = ExactTickTimestamp(landingCommandTick - firstCommandTick);
+        return filter.Observe(
+            TelemetryWithEnvironment(
+                landingCommandTick,
+                landingCommandTick,
+                firstCommandTick - 5,
+                300d,
+                0d,
+                true),
+            timestamp,
+            timestamp);
+    }
+
+    private static long ExactTickTimestamp(int tickOffset) =>
+        Epoch + MillisecondsToTicks(tickOffset * 15.625d);
 
     private static GameMovementEnvironmentTelemetry Environment(
         int commandTick,

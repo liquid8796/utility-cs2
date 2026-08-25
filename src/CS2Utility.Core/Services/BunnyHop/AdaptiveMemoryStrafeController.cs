@@ -50,6 +50,15 @@ internal readonly record struct AdaptiveMemoryStrafeDecision
     internal double RouteErrorDegrees { get; init; }
 
     internal double ViewRouteErrorDegrees { get; init; }
+
+    internal double CrossTrackErrorUnits { get; init; }
+
+    /// <summary>
+    /// Origin telemetry jumped outside the physically plausible travel envelope.
+    /// The caller must discard its planner/mouse-count baseline on this neutral
+    /// step so a respawn or teleport cannot steer back toward an old world line.
+    /// </summary>
+    internal bool RequiresPlannerRebase { get; init; }
 }
 
 /// <summary>
@@ -75,13 +84,38 @@ internal sealed class AdaptiveMemoryStrafeController
     private const double MinimumRouteCenteringToleranceDegrees = 0.03d;
     private const double MaximumRouteCenteringToleranceDegrees = 0.15d;
     private const double MinimumRouteImprovementDegrees = 0.02d;
-    private const double MinimumUsefulGain = 0.01d;
+    // Leave a small model/filter error reserve instead of accepting a merely
+    // positive floating-point prediction that can be a tiny raw speed loss.
+    private const double MinimumUsefulGain = 1d;
+    private const double RouteWidthBuildTarget = 320d;
+    private const double RouteWidthBuildRange = 25d;
+    // Keep mouse impulse strong through the requested 300 u/s threshold, but do
+    // not widen the route with the same schedule: a 13-degree plateau is stable
+    // at 64 Hz yet can latch one side at 128 Hz.
+    private const double ImpulseBuildTarget = 320d;
+    private const double ImpulseBuildRange = 25d;
+    private const double MinimumRouteHalfWidthDegrees = 8d;
+    private const double MaximumRouteHalfWidthDegrees = 13d;
+    private const double RouteCrossTrackLookaheadUnits = 180d;
+    private const double MaximumCrossTrackCorrectionDegrees = 8d;
     private const double MaximumRouteYawLeadDegrees = 10d;
-    private const double MinimumRouteImpulseDegrees = 0.35d;
+    private const double MinimumRouteImpulseDegrees = 0.45d;
     private const double MaximumRouteImpulseDegrees = 1.5d;
-    private const double RouteCorrectionGain = 0.6d;
     private const double RouteSafetyTubeDegrees = 1d;
+    // Includes one filtered-heading lag interval at 128 Hz; without this lead
+    // the raw trajectory can cross q=-A/2 before the filtered route reaches its
+    // nominal switch threshold.
+    private const double RouteGainFeasibilityMarginDegrees = 2d;
+    // Tick/phase telemetry is useful for scheduling, but it must not make the
+    // final plant-safety gate optimistic. Reserve two percent for estimator
+    // quantization and never let a >1 environment/tick gain invent acceleration
+    // that the next Source air-move step may not actually deliver.
+    private const double SafetyAccelerationBudgetMargin = 0.98d;
     private const double MaximumRecoveryObservationIntervalSeconds = 0.25d;
+    private const double MinimumOriginContinuityBudgetUnits = 64d;
+    private const double OriginContinuityMarginUnits = 32d;
+    private const double OriginContinuitySpeedMultiplier = 2d;
+    private const int MaximumOriginContinuityCommandTickGap = 16;
 
     private readonly double _mouseDegreesPerCount;
     private readonly double _routeCenteringToleranceDegrees;
@@ -108,6 +142,15 @@ internal sealed class AdaptiveMemoryStrafeController
     private double _integratedHeadingError;
     private bool _hasRouteHeading;
     private double _routeHeadingDegrees;
+    private bool _hasRouteOrigin;
+    private double _routeOriginX;
+    private double _routeOriginY;
+    private bool _hasLastOriginObservation;
+    private double _lastOriginX;
+    private double _lastOriginY;
+    private long _lastOriginTimestamp;
+    private bool _lastOriginUsedExactCommandTick;
+    private int _lastOriginCommandTick = -1;
     private bool _awaitingRouteHeading;
     private bool _routeImpulseActive;
     private bool _legacyRouteFallbackActive;
@@ -280,11 +323,11 @@ internal sealed class AdaptiveMemoryStrafeController
         }
 
         if (enforceBoundedRoute &&
-            _lastTelemetryTimestamp > 0 &&
             ((telemetry.UsesExactCommandTick &&
               telemetry.CommandTick >= 0 &&
               telemetry.CommandTick == _lastActuatedCommandTick) ||
              (!telemetry.UsesExactCommandTick &&
+              _lastTelemetryTimestamp > 0 &&
               telemetry.SampleTimestamp == _lastTelemetryTimestamp)))
         {
             return HoldForFreshTick(planned, out corrected);
@@ -371,6 +414,10 @@ internal sealed class AdaptiveMemoryStrafeController
             ? maximumDeliveredMouseStep
             : Math.Max(1, (maximumDeliveredMouseStep + 2) / 3);
         var accelerationBudget = _accelerationBudget * physicsTickScale * environmentGainScale;
+        var safetyAccelerationBudget = _accelerationBudget *
+                                       Math.Min(physicsTickScale, 1d) *
+                                       Math.Min(environmentGainScale, 1d) *
+                                       SafetyAccelerationBudgetMargin;
         var sideSwitchThreshold = _switchGainThreshold * Math.Clamp(
             1d / environmentGainScale,
             0.75d,
@@ -403,6 +450,28 @@ internal sealed class AdaptiveMemoryStrafeController
         var viewRouteError = 0d;
         var leftRouteError = 0d;
         var rightRouteError = 0d;
+        var crossTrackError = 0d;
+        var crossTrackCorrectionDegrees = 0d;
+        var routeControlError = 0d;
+        var routeHalfWidthDegrees = RouteHalfWidthDegrees(speed);
+        if (enforceBoundedRoute)
+        {
+            // At shorter physics ticks, air acceleration A is smaller. If the
+            // trajectory is allowed to reach the full 64-Hz corridor, the camera's
+            // hard +/-10-degree lead may no longer make the correcting side
+            // positive-gain (q <= -A/2), leaving the controller safely neutral but
+            // permanently latched. Switch before that feasibility boundary.
+            var gainFeasibleHeadingMargin = RadiansToDegrees(Math.Asin(Math.Clamp(
+                safetyAccelerationBudget / Math.Max(2d * speed, 0.000_001d),
+                0d,
+                1d)));
+            var gainFeasibleHalfWidth = Math.Max(
+                MinimumRouteHalfWidthDegrees,
+                MaximumRouteYawLeadDegrees +
+                gainFeasibleHeadingMargin -
+                RouteGainFeasibilityMarginDegrees);
+            routeHalfWidthDegrees = Math.Min(routeHalfWidthDegrees, gainFeasibleHalfWidth);
+        }
         var forceRouteAlignment = false;
         int selectedSide;
         if (enforceBoundedRoute && !forceRouteAlignment)
@@ -423,6 +492,46 @@ internal sealed class AdaptiveMemoryStrafeController
             routeHeading = _routeHeadingDegrees;
             routeError = NormalizeDegrees(velocityHeading - routeHeading);
             viewRouteError = NormalizeDegrees(observedViewYaw - routeHeading);
+            if (telemetry.HasOriginTelemetry &&
+                double.IsFinite(telemetry.OriginX) &&
+                double.IsFinite(telemetry.OriginY))
+            {
+                if (HasOriginDiscontinuity(
+                        telemetry,
+                        speed,
+                        reportedPhysicsTickSeconds))
+                {
+                    return ReanchorAfterOriginDiscontinuity(
+                        planned,
+                        telemetry,
+                        observedViewYaw,
+                        physicsTickScale,
+                        environmentGainScale,
+                        out corrected);
+                }
+
+                if (!_hasRouteOrigin)
+                {
+                    _routeOriginX = telemetry.OriginX;
+                    _routeOriginY = telemetry.OriginY;
+                    _hasRouteOrigin = true;
+                }
+
+                crossTrackError = SignedCrossTrackDistance(
+                    telemetry.OriginX,
+                    telemetry.OriginY,
+                    routeHeading);
+                crossTrackCorrectionDegrees = Math.Clamp(
+                    RadiansToDegrees(Math.Atan2(
+                        crossTrackError,
+                        RouteCrossTrackLookaheadUnits)),
+                    -MaximumCrossTrackCorrectionDegrees,
+                    MaximumCrossTrackCorrectionDegrees);
+
+                RecordOriginObservation(telemetry);
+            }
+
+            routeControlError = NormalizeDegrees(routeError + crossTrackCorrectionDegrees);
             leftRouteError = PredictRouteErrorDegrees(
                 speed,
                 viewYaw,
@@ -463,12 +572,10 @@ internal sealed class AdaptiveMemoryStrafeController
                 ? (_currentSide != 0 ? _currentSide : plannedSide)
                 : SelectRouteSide(
                     preferredRouteSide,
-                    leftGain,
-                    rightGain,
-                    sideSwitchThreshold,
-                    routeError,
+                    routeControlError,
                     leftRouteError,
-                    rightRouteError);
+                    rightRouteError,
+                    routeHalfWidthDegrees);
         }
         else
         {
@@ -494,11 +601,19 @@ internal sealed class AdaptiveMemoryStrafeController
         var targetProjection = Math.Max(_airSpeedCap - accelerationBudget, 0d);
         if (enforceBoundedRoute)
         {
-            // Full 30 u/s lateral impulse tạo limit-cycle khoảng 5–7 độ ở speed
-            // gameplay. Gain scheduling theo course error giữ impulse nhỏ gần
-            // centerline nhưng vẫn dương, rồi tăng dần khi cần recovery lớn.
+            // Giữ một cung S liên tục thay vì recenter sau từng physics tick. Góc
+            // impulse bám theo yaw budget của command tick: camera theo kịp velocity,
+            // còn route hysteresis phía trên đảo A/D ở hai biên đối xứng. Khi speed
+            // chưa đạt mục tiêu, dùng phần lớn yaw budget để tích lũy gain; sau mục
+            // tiêu thì tự thu hẹp cung để ưu tiên giữ tuyến.
+            var yawBudgetDegrees = _maximumYawDegreesPerSecond *
+                                   Math.Max(reportedPhysicsTickSeconds, _nominalPhysicsTickSeconds);
+            var buildWeight = Math.Clamp(
+                (ImpulseBuildTarget - speed) / ImpulseBuildRange,
+                0d,
+                1d);
             var desiredImpulseDegrees = Math.Clamp(
-                Math.Abs(routeError) * RouteCorrectionGain,
+                yawBudgetDegrees * (0.80d + (0.18d * buildWeight)),
                 MinimumRouteImpulseDegrees,
                 MaximumRouteImpulseDegrees);
             var desiredAppliedAcceleration = Math.Clamp(
@@ -642,21 +757,24 @@ internal sealed class AdaptiveMemoryStrafeController
                 prospectiveViewYaw,
                 velocityHeading,
                 selectedPhysicsSide,
-                accelerationBudget);
+                safetyAccelerationBudget);
             var prospectiveRouteError = PredictRouteErrorDegrees(
                 speed,
                 prospectiveViewYaw,
                 velocityHeading,
                 routeHeading,
                 selectedPhysicsSide,
-                accelerationBudget);
-            var routeMagnitude = Math.Abs(routeError);
-            var prospectiveMagnitude = Math.Abs(prospectiveRouteError);
-            var isSafe = routeMagnitude >= RouteHeadingDeadZoneDegrees
-                ? prospectiveGain > MinimumUsefulGain &&
-                  prospectiveMagnitude <= routeMagnitude - MinimumRouteImprovementDegrees
-                : prospectiveGain > MinimumUsefulGain &&
-                  prospectiveMagnitude <= RouteSafetyTubeDegrees;
+                safetyAccelerationBudget);
+            var prospectiveControlError = NormalizeDegrees(
+                prospectiveRouteError + crossTrackCorrectionDegrees);
+            var routeMagnitude = Math.Abs(routeControlError);
+            var prospectiveMagnitude = Math.Abs(prospectiveControlError);
+            var routeIsOutsideArc = routeMagnitude >= routeHalfWidthDegrees;
+            var isSafe = prospectiveGain > MinimumUsefulGain &&
+                         (routeIsOutsideArc
+                             ? prospectiveMagnitude <= routeMagnitude - MinimumRouteImprovementDegrees
+                             : prospectiveMagnitude <=
+                               routeHalfWidthDegrees + MaximumRouteImpulseDegrees);
             if (!isSafe)
             {
                 // Rotate camera into a feasible positive-gain correction angle
@@ -690,6 +808,7 @@ internal sealed class AdaptiveMemoryStrafeController
                 RouteHeadingDegrees = routeHeading,
                 RouteErrorDegrees = routeError,
                 ViewRouteErrorDegrees = viewRouteError,
+                CrossTrackErrorUnits = crossTrackError,
             };
             return false;
         }
@@ -718,7 +837,6 @@ internal sealed class AdaptiveMemoryStrafeController
 
         if (enforceBoundedRoute && movement != MovementKeys.None)
         {
-            _routeImpulseActive = true;
             _lastActuatedSide = selectedSide;
         }
 
@@ -764,6 +882,7 @@ internal sealed class AdaptiveMemoryStrafeController
             RouteHeadingDegrees = routeHeading,
             RouteErrorDegrees = routeError,
             ViewRouteErrorDegrees = viewRouteError,
+            CrossTrackErrorUnits = crossTrackError,
         };
         return true;
     }
@@ -773,6 +892,10 @@ internal sealed class AdaptiveMemoryStrafeController
         ResetTransientState();
         _hasRouteHeading = false;
         _routeHeadingDegrees = 0d;
+        _hasRouteOrigin = false;
+        _routeOriginX = 0d;
+        _routeOriginY = 0d;
+        ClearOriginObservation();
         _awaitingRouteHeading = false;
         _routeImpulseActive = false;
         _legacyRouteFallbackActive = false;
@@ -803,6 +926,10 @@ internal sealed class AdaptiveMemoryStrafeController
         ResetTransientState();
         _routeHeadingDegrees = NormalizeDegrees(rawRouteHeadingDegrees);
         _hasRouteHeading = true;
+        _hasRouteOrigin = false;
+        _routeOriginX = 0d;
+        _routeOriginY = 0d;
+        ClearOriginObservation();
         _awaitingRouteHeading = false;
         _routeImpulseActive = Math.Abs(NormalizeDegrees(
             rawViewYawDegrees - _routeHeadingDegrees)) > _routeCenteringToleranceDegrees;
@@ -823,6 +950,10 @@ internal sealed class AdaptiveMemoryStrafeController
         ResetTransientState();
         _hasRouteHeading = false;
         _routeHeadingDegrees = 0d;
+        _hasRouteOrigin = false;
+        _routeOriginX = 0d;
+        _routeOriginY = 0d;
+        ClearOriginObservation();
         _awaitingRouteHeading = true;
         _routeImpulseActive = false;
         _legacyRouteFallbackActive = false;
@@ -838,16 +969,20 @@ internal sealed class AdaptiveMemoryStrafeController
     /// hiện tại sau mỗi gap, một sai số nhỏ sẽ trở thành hướng thẳng mới và tích
     /// lũy thành drift trái/phải.
     /// </summary>
-    internal void ResetForTelemetryGap() => ResetTransientState();
+    internal void ResetForTelemetryGap() => ResetTransientState(preserveActuationFence: true);
 
-    private void ResetTransientState()
+    private void ResetTransientState(bool preserveActuationFence = false)
     {
         _lastTelemetryTimestamp = 0;
         _currentSide = 0;
         _stepsOnCurrentSide = 0;
         _lastMouseDeltaX = 0;
         _integratedHeadingError = 0d;
-        _lastActuatedCommandTick = -1;
+        if (!preserveActuationFence)
+        {
+            _lastActuatedCommandTick = -1;
+        }
+
         _lastCommandedMovement = MovementKeys.None;
         LastDecision = default;
     }
@@ -856,7 +991,22 @@ internal sealed class AdaptiveMemoryStrafeController
     /// Contact chỉ xóa state PI-D/A-D. Tick synchronization nằm trong telemetry
     /// filter và được giữ lại; bước hợp lệ đầu tiên sau warm-up không bị ép neutral.
     /// </summary>
-    internal void ResetForGroundContact() => ResetTransientState();
+    internal void ResetForGroundContact(bool preserveBoundedRouteArc = false)
+    {
+        if (!preserveBoundedRouteArc)
+        {
+            ResetTransientState();
+            return;
+        }
+
+        // A coherent one-tick landing is part of the same S-arc. Keep its side,
+        // delivered-mouse slew and spatial route anchor; only invalidate the sample
+        // fence/PI state so no ground snapshot can be replayed as an air actuation.
+        _lastTelemetryTimestamp = 0;
+        _integratedHeadingError = 0d;
+        _lastCommandedMovement = MovementKeys.None;
+        LastDecision = default;
+    }
 
     /// <summary>
     /// Planner fallback vẫn phải bảo toàn invariant đóng vòng của các correction
@@ -1076,33 +1226,30 @@ internal sealed class AdaptiveMemoryStrafeController
 
     private int SelectRouteSide(
         int plannedSide,
-        double leftGain,
-        double rightGain,
-        double switchGainThreshold,
         double routeError,
         double leftRouteError,
-        double rightRouteError)
+        double rightRouteError,
+        double routeHalfWidthDegrees)
     {
-        var desiredSide = plannedSide;
+        var desiredSide = _currentSide != 0 ? _currentSide : plannedSide;
         var routeMagnitude = Math.Abs(routeError);
         var leftRouteMagnitude = Math.Abs(leftRouteError);
         var rightRouteMagnitude = Math.Abs(rightRouteError);
-        if (routeMagnitude >= RouteHeadingDeadZoneDegrees)
+        var isOutsideRouteCorridor = routeMagnitude >= routeHalfWidthDegrees;
+        if (routeError >= routeHalfWidthDegrees)
         {
-            // Course sign determines the physical correction side. Comparing both
-            // sides at the CURRENT camera angle is invalid during yaw acquisition:
-            // the correct side can look like a large overshoot before camera reaches
-            // its scheduled low-impulse target, causing the controller to choose the
-            // side that actually worsens route error forever.
-            return routeError > 0d ? 1 : -1;
+            desiredSide = 1;
         }
-
-        // Trong dead-zone không được override planner bằng gain tại camera đang
-        // offset; đó là stable one-sided equilibrium đã tái hiện ở 6.54 degrees.
-        // Camera alignment branch phía trên sẽ đóng view về route trước cung mới.
-        if (routeMagnitude < RouteHeadingDeadZoneDegrees)
+        else if (routeError <= -routeHalfWidthDegrees)
         {
-            desiredSide = plannedSide;
+            desiredSide = -1;
+        }
+        else if (_currentSide == 0 && routeMagnitude >= RouteHeadingDeadZoneDegrees)
+        {
+            // Khi vừa resume ngoài centerline, correction sign thắng planner. Bên
+            // trong hysteresis, giữ A/D hiện tại để tạo một cung có ích thay vì đảo
+            // phe sau từng impulse rồi mất phần lớn tick vào yaw-only recenter.
+            desiredSide = routeError > 0d ? 1 : -1;
         }
 
         if (_currentSide == 0 || desiredSide == _currentSide)
@@ -1115,6 +1262,15 @@ internal sealed class AdaptiveMemoryStrafeController
             return _currentSide;
         }
 
+        if (isOutsideRouteCorridor)
+        {
+            // At 128 Hz a one-tick predicted heading improvement can be smaller
+            // than the generic hysteresis epsilon. Once the hard spatial/angular
+            // corridor is crossed, the error sign must win immediately; the
+            // prospective safety gate below still refuses any speed-losing step.
+            return desiredSide;
+        }
+
         if (desiredSide == plannedSide)
         {
             return desiredSide;
@@ -1125,6 +1281,145 @@ internal sealed class AdaptiveMemoryStrafeController
         return currentRouteError - desiredRouteError >= MinimumRouteImprovementDegrees
             ? desiredSide
             : _currentSide;
+    }
+
+    private static double RouteHalfWidthDegrees(double speed)
+    {
+        var buildWeight = Math.Clamp(
+            (RouteWidthBuildTarget - speed) / RouteWidthBuildRange,
+            0d,
+            1d);
+        return MinimumRouteHalfWidthDegrees +
+               ((MaximumRouteHalfWidthDegrees - MinimumRouteHalfWidthDegrees) * buildWeight);
+    }
+
+    private bool HasOriginDiscontinuity(
+        in FilteredGameMovementTelemetry telemetry,
+        double speed,
+        double reportedPhysicsTickSeconds)
+    {
+        if (!_hasLastOriginObservation)
+        {
+            return false;
+        }
+
+        var elapsedSeconds = telemetry.SampleTimestamp > _lastOriginTimestamp
+            ? Elapsed(_lastOriginTimestamp, telemetry.SampleTimestamp).TotalSeconds
+            : 0d;
+        var hasBoundedInterval = double.IsFinite(elapsedSeconds) &&
+                                 elapsedSeconds >= 0d &&
+                                 elapsedSeconds <= MaximumRecoveryObservationIntervalSeconds;
+        if (telemetry.UsesExactCommandTick && _lastOriginUsedExactCommandTick)
+        {
+            var commandTickDelta = telemetry.CommandTick - _lastOriginCommandTick;
+            if (commandTickDelta is < 0 or > MaximumOriginContinuityCommandTickGap)
+            {
+                return true;
+            }
+
+            if (double.IsFinite(reportedPhysicsTickSeconds) && reportedPhysicsTickSeconds > 0d)
+            {
+                elapsedSeconds = commandTickDelta * reportedPhysicsTickSeconds;
+                hasBoundedInterval = elapsedSeconds <= MaximumRecoveryObservationIntervalSeconds;
+            }
+        }
+
+        if (!hasBoundedInterval)
+        {
+            return true;
+        }
+
+        var displacement = Math.Sqrt(
+            ((telemetry.OriginX - _lastOriginX) * (telemetry.OriginX - _lastOriginX)) +
+            ((telemetry.OriginY - _lastOriginY) * (telemetry.OriginY - _lastOriginY)));
+        var continuityBudget = Math.Max(
+            MinimumOriginContinuityBudgetUnits,
+            (speed * elapsedSeconds * OriginContinuitySpeedMultiplier) + OriginContinuityMarginUnits);
+        return !double.IsFinite(displacement) || displacement > continuityBudget;
+    }
+
+    private bool ReanchorAfterOriginDiscontinuity(
+        in MomentumStrafeStep planned,
+        in FilteredGameMovementTelemetry telemetry,
+        double observedViewYaw,
+        double physicsTickScale,
+        double environmentGainScale,
+        out MomentumStrafeStep corrected)
+    {
+        _routeHeadingDegrees = NormalizeDegrees(observedViewYaw);
+        _hasRouteHeading = true;
+        _routeOriginX = telemetry.OriginX;
+        _routeOriginY = telemetry.OriginY;
+        _hasRouteOrigin = true;
+        RecordOriginObservation(telemetry);
+
+        _currentSide = 0;
+        _stepsOnCurrentSide = 0;
+        _lastMouseDeltaX = 0;
+        _integratedHeadingError = 0d;
+        _awaitingRouteHeading = false;
+        _routeImpulseActive = false;
+        _legacyRouteFallbackActive = false;
+        _legacyRouteFallbackEligible = false;
+        _legacyRouteFallbackRequiresAlignment = false;
+        _lastActuatedSide = 0;
+        _lastTelemetryTimestamp = telemetry.SampleTimestamp;
+        _lastRecoveryObservationTimestamp = telemetry.SampleTimestamp;
+        _lastActuatedCommandTick = telemetry.UsesExactCommandTick
+            ? telemetry.CommandTick
+            : -1;
+        _lastCommandedMovement = MovementKeys.None;
+
+        corrected = planned with
+        {
+            Movement = MovementKeys.None,
+            MouseDeltaX = 0,
+            Phase = StraightComboPhase.RouteAligning,
+        };
+        LastDecision = new AdaptiveMemoryStrafeDecision
+        {
+            Status = AdaptiveMemoryStrafeStatus.Applied,
+            SelectedMovement = MovementKeys.None,
+            PhysicsTickScale = physicsTickScale,
+            EnvironmentGainScale = environmentGainScale,
+            RouteHeadingDegrees = _routeHeadingDegrees,
+            RequiresPlannerRebase = true,
+        };
+        return true;
+    }
+
+    private void RecordOriginObservation(in FilteredGameMovementTelemetry telemetry)
+    {
+        _hasLastOriginObservation = true;
+        _lastOriginX = telemetry.OriginX;
+        _lastOriginY = telemetry.OriginY;
+        _lastOriginTimestamp = telemetry.SampleTimestamp;
+        _lastOriginUsedExactCommandTick = telemetry.UsesExactCommandTick;
+        _lastOriginCommandTick = telemetry.UsesExactCommandTick
+            ? telemetry.CommandTick
+            : -1;
+    }
+
+    private void ClearOriginObservation()
+    {
+        _hasLastOriginObservation = false;
+        _lastOriginX = 0d;
+        _lastOriginY = 0d;
+        _lastOriginTimestamp = 0;
+        _lastOriginUsedExactCommandTick = false;
+        _lastOriginCommandTick = -1;
+    }
+
+    private double SignedCrossTrackDistance(
+        double originX,
+        double originY,
+        double routeHeadingDegrees)
+    {
+        var headingRadians = DegreesToRadians(routeHeadingDegrees);
+        var routeLeftX = -Math.Sin(headingRadians);
+        var routeLeftY = Math.Cos(headingRadians);
+        return ((originX - _routeOriginX) * routeLeftX) +
+               ((originY - _routeOriginY) * routeLeftY);
     }
 
     private double PredictRouteErrorDegrees(
@@ -1264,7 +1559,9 @@ internal sealed class AdaptiveMemoryStrafeController
         double leftGain = 0d,
         double rightGain = 0d)
     {
-        ResetTransientState();
+        // A rejected observation must not reopen an already-consumed exact
+        // command tick. Session/route resets still clear the fence explicitly.
+        ResetTransientState(preserveActuationFence: true);
         LastDecision = new AdaptiveMemoryStrafeDecision
         {
             Status = status,

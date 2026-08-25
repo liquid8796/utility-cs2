@@ -94,7 +94,7 @@ public partial class BunnyHopViewModel : ObservableObject
         new(
             StraightComboControlMode.MemoryFeedback,
             "2 · Adaptive read memory · A/D + mouse",
-            "Đọc read-only velocity XYZ, view yaw, stamina, bề mặt tiếp xúc hiện tại và command tick để adaptive controller đồng bộ cả A/D lẫn mouse; tự fallback về cơ chế cũ khi filter/controller chưa đủ tin cậy."),
+            "Đọc read-only velocity XYZ, vị trí, view yaw và command tick để gain controller chạy cung S thích nghi, khép cross-track và hướng tới 300+ trong điều kiện lý tưởng; tự fallback về cơ chế cũ khi telemetry chưa đủ tin cậy."),
     ];
 
     private readonly IBunnyHopEngine _engine;

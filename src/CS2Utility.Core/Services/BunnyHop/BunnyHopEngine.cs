@@ -1012,12 +1012,11 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
                 movementTelemetry,
                 memoryObservation.Timestamp,
                 nowTimestamp);
-            if (filteredMemoryTelemetry.ShouldRebase ||
-                filteredMemoryTelemetry.Status == GameMovementTelemetryFilterStatus.Grounded)
+            if (IsAdaptiveGroundSample(filteredMemoryTelemetry))
             {
                 // Reset controller state at contact, nhưng giữ nguyên planner và
                 // input hiện tại; tick estimator của filter vẫn được bảo toàn.
-                adaptiveMemoryController.ResetForGroundContact();
+                adaptiveMemoryController.ResetForGroundContact(preserveBoundedRouteArc: true);
                 adaptiveMemoryDecision = default;
                 if (filteredMemoryTelemetry.ShouldRebase &&
                     phase is not (StraightComboPhase.Arming or StraightComboPhase.ResumingAutomatic))
@@ -1177,6 +1176,32 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
             isMemoryFeedbackActive = false;
         }
 
+        if (usesAdaptiveMemory &&
+            phase == StraightComboPhase.ResumingAutomatic &&
+            pendingPhysicalHandoffAfterTimestamp == 0)
+        {
+            // Commit one explicit neutral handoff step after the post-raw route
+            // anchor is accepted (or the bounded wait expires). This makes the
+            // ownership boundary deterministic: no newly aggressive S-arc can
+            // share the same scheduled step that ends physical steering.
+            phase = StraightComboPhase.RouteAligning;
+            nextMouseAt = now + options.StraightComboMouseStepInterval;
+            // A neutral ownership fence changes only the held A/D state. The
+            // Windows combined-step sender deliberately rejects a zero mouse
+            // delta, because sending a zero relative move is not an input
+            // stroke. Keep the fence on the movement-only path so a valid
+            // physical handoff can never terminate the whole combo session.
+            var acceptedNeutralHandoff = TrySetMovement(
+                MovementKeys.None,
+                ref movementKeys);
+            if (acceptedNeutralHandoff)
+            {
+                movementKeys = MovementKeys.None;
+            }
+
+            return acceptedNeutralHandoff;
+        }
+
         var step = planner.PeekNextStep();
         if (!blocksMapObstacleActuation)
         {
@@ -1231,6 +1256,17 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
         {
             step = adaptiveStep;
             isMemoryFeedbackActive = true;
+            if (adaptiveMemoryController.LastDecision.RequiresPlannerRebase)
+            {
+                // A teleport/respawn invalidates both the world-space route anchor
+                // and the planner's accumulated synthetic-count baseline. The
+                // controller deliberately emitted a neutral step for this tick;
+                // adopt the current raw view before any new A/D+mouse pair.
+                planner.RebaseAtCurrentView();
+                syntheticMouseOffsetX = 0;
+                pendingPhysicalHandoffAfterTimestamp = 0;
+                pendingPhysicalHandoffAfterCommandTick = -1;
+            }
         }
         else if (usesAdaptiveMemory)
         {
@@ -1307,6 +1343,18 @@ public sealed class BunnyHopEngine : IBunnyHopEngine
             AdaptiveMemoryStrafeStatus.StaleRouteHold or
             AdaptiveMemoryStrafeStatus.WaitingForFreshTick ||
         (status == AdaptiveMemoryStrafeStatus.Applied && movement == MovementKeys.None);
+
+    /// <summary>
+    /// RPM can poll the same command tick more than once. A duplicate taken while
+    /// the pawn is still grounded reports Status=Duplicate but keeps Phase=Grounded;
+    /// it is still part of the coherent landing fence and must never be treated as
+    /// a generic telemetry gap that clears the retained S-arc.
+    /// </summary>
+    internal static bool IsAdaptiveGroundSample(in FilteredGameMovementTelemetry telemetry) =>
+        telemetry.ShouldRebase ||
+        telemetry.Status == GameMovementTelemetryFilterStatus.Grounded ||
+        telemetry.Phase is GameMovementTelemetryPhase.GroundContact or
+            GameMovementTelemetryPhase.Grounded;
 
     private static bool HasPhysicalHandoffTimedOut(
         long fenceTimestamp,

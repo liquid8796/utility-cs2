@@ -43,11 +43,22 @@ public sealed class AdaptiveMemoryStraightRouteRecurrenceTests
         var initialHeadingRadians = DegreesToRadians(initialVelocityHeadingDegrees);
         var velocityX = InitialSpeed * Math.Cos(initialHeadingRadians);
         var velocityY = InitialSpeed * Math.Sin(initialHeadingRadians);
+        var positionX = 0d;
+        var positionY = 0d;
         var viewYawDegrees = 0d;
         var previousViewYawDegrees = viewYawDegrees;
         var previousVelocityHeadingDegrees = initialVelocityHeadingDegrees;
         var deliveredOffsetX = 0;
         var minimumSpeed = InitialSpeed;
+        var peakSpeed = InitialSpeed;
+        var maximumHeadingError = Math.Abs(initialVelocityHeadingDegrees);
+        var maximumCrossTrackDistance = 0d;
+        double? reachedTargetAtSeconds = null;
+        var elapsedPhysicsSeconds = 0d;
+        var physicsTicks = 0;
+        var actuatedPhysicsTicks = 0;
+        var consecutiveNeutralPhysicsTicks = 0;
+        var maximumNeutralPhysicsTickStreak = 0;
         var physicsAccumulator = 0d;
         var timestamp = Stopwatch.Frequency * 20L;
         var negativeMouseSteps = 0;
@@ -105,6 +116,9 @@ public sealed class AdaptiveMemoryStraightRouteRecurrenceTests
                     HeadingRateDegreesPerSecond = headingRate,
                     Confidence = 0.9d,
                     TickConfidence = 0.9d,
+                    HasOriginTelemetry = true,
+                    OriginX = positionX,
+                    OriginY = positionY,
                     UsesExactCommandTick = true,
                     CommandTick = commandTick,
                     EstimatedPhysicsTickInterval = TimeSpan.FromSeconds(PhysicsStepSeconds),
@@ -162,7 +176,37 @@ public sealed class AdaptiveMemoryStraightRouteRecurrenceTests
                         ref velocityY,
                         viewYawDegrees,
                         output.Movement);
-                    minimumSpeed = Math.Min(minimumSpeed, Magnitude(velocityX, velocityY));
+                    positionX += velocityX * PhysicsStepSeconds;
+                    positionY += velocityY * PhysicsStepSeconds;
+                    elapsedPhysicsSeconds += PhysicsStepSeconds;
+                    physicsTicks++;
+                    if (output.Movement == MovementKeys.None)
+                    {
+                        consecutiveNeutralPhysicsTicks++;
+                        maximumNeutralPhysicsTickStreak = Math.Max(
+                            maximumNeutralPhysicsTickStreak,
+                            consecutiveNeutralPhysicsTicks);
+                    }
+                    else
+                    {
+                        actuatedPhysicsTicks++;
+                        consecutiveNeutralPhysicsTicks = 0;
+                    }
+
+                    var currentSpeed = Magnitude(velocityX, velocityY);
+                    var currentHeadingError = Math.Abs(NormalizeDegrees(
+                        RadiansToDegrees(Math.Atan2(velocityY, velocityX))));
+                    minimumSpeed = Math.Min(minimumSpeed, currentSpeed);
+                    peakSpeed = Math.Max(peakSpeed, currentSpeed);
+                    maximumHeadingError = Math.Max(maximumHeadingError, currentHeadingError);
+                    maximumCrossTrackDistance = Math.Max(
+                        maximumCrossTrackDistance,
+                        Math.Abs(positionY));
+                    if (!reachedTargetAtSeconds.HasValue && currentSpeed >= 300d)
+                    {
+                        reachedTargetAtSeconds = elapsedPhysicsSeconds;
+                    }
+
                     physicsAccumulator -= PhysicsStepSeconds;
                     commandTick++;
                 }
@@ -186,18 +230,31 @@ public sealed class AdaptiveMemoryStraightRouteRecurrenceTests
         // invariant is the route corridor plus real, alternating A/D acceleration;
         // an arbitrary planner cycle is not guaranteed to end on the center frame.
         var finalCameraLead = Math.Abs(NormalizeDegrees(viewYawDegrees));
+        var actuationDutyCycle = physicsTicks > 0
+            ? actuatedPhysicsTicks / (double)physicsTicks
+            : 0d;
         Assert.True(
             minimumSpeed >= 225d &&
-            finalSpeed >= InitialSpeed + 5d &&
-            finalHeadingError <= 1d &&
+            peakSpeed >= 300d &&
+            reachedTargetAtSeconds is <= 8d &&
+            maximumHeadingError <= 16d &&
+            finalHeadingError <= 16d &&
             finalCameraLead <= 10d &&
+            maximumCrossTrackDistance <= 64d &&
+            Math.Abs(positionY) <= 48d &&
+            actuationDutyCycle >= 0.7d &&
+            maximumNeutralPhysicsTickStreak <= 24 &&
             negativeMouseSteps > 0 &&
             positiveMouseSteps > 0 &&
             leftCommandTicks > 0 &&
             rightCommandTicks > 0 &&
             maximumSameSideCommandTickStreak < 64,
             $"seed={initialVelocityHeadingDegrees:0.###}; minSpeed={minimumSpeed:0.###}; " +
-            $"finalSpeed={finalSpeed:0.###}; finalHeadingError={finalHeadingError:0.###}; " +
+            $"peakSpeed={peakSpeed:0.###}; finalSpeed={finalSpeed:0.###}; " +
+            $"t300={reachedTargetAtSeconds:0.###}; maxHeading={maximumHeadingError:0.###}; " +
+            $"finalHeadingError={finalHeadingError:0.###}; maxCross={maximumCrossTrackDistance:0.###}; " +
+            $"finalCross={positionY:0.###}; duty={actuationDutyCycle:P1}; " +
+            $"maxNeutralTicks={maximumNeutralPhysicsTickStreak}; " +
             $"finalCameraLead={finalCameraLead:0.###}; neg={negativeMouseSteps}; " +
             $"pos={positiveMouseSteps}; leftTicks={leftCommandTicks}; rightTicks={rightCommandTicks}; " +
             $"maxSideStreak={maximumSameSideCommandTickStreak}; neutral={neutralMovementSteps}; " +

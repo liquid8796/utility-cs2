@@ -77,6 +77,7 @@ public partial class App : Application
         services.AddSingleton<IVisualLandingEstimator, WindowsGameMemoryLandingEstimator>();
         services.AddSingleton<IMapObstacleEstimator, WindowsMapObstacleEstimator>();
         services.AddSingleton<IBunnyHopEngine, BunnyHopEngine>();
+        services.AddSingleton<IBunnyHopProfileEngine, BunnyHopProfileEngine>();
 
         // App services
         services.AddSingleton<IClipboardService, ClipboardService>();

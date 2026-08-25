@@ -13,7 +13,7 @@
             <StackPanel>
                 <TextBlock Style="{StaticResource H1}" Text="Bunny Hop" />
                 <TextBlock Style="{StaticResource Body}" Margin="0,6,0,0"
-                           Text="Nhịp Space đều, auto-strafe độc lập theo chuột hoặc combo tự phát A/D + chuột. Auto Combo giữ planner quỹ đạo dự đoán làm mặc định và có option adaptive read-memory do người dùng chủ động chọn." />
+                           Text="Tạo nhiều profile Auto Combo với cấu hình và phím giữ riêng. Bộ profile chỉ lắng nghe phím sau khi được bật; combo chỉ phát Space + A/D + chuột khi bạn đang giữ phím của một profile." />
             </StackPanel>
 
             <!-- ===== ĐIỀU KHIỂN PHIÊN ===== -->
@@ -63,29 +63,30 @@
                                        HorizontalAlignment="Right" />
                         </StackPanel>
 
-                        <!-- Bắt đầu / Dừng đổi chỗ cho nhau -->
+                        <!-- Bật / Tắt bộ profile đổi chỗ cho nhau -->
                         <Grid>
                             <Button Style="{StaticResource AccentButton}"
-                                    Height="40" MinWidth="132"
-                                    AutomationProperties.Name="Bắt đầu Bunny Hop"
-                                    AutomationProperties.HelpText="Khi bật quỹ đạo tạo đà, hãy nhập đúng sensitivity CS2 và xác nhận game đang dùng m_yaw 0.022 trước khi bắt đầu."
+                                    Height="40" MinWidth="158"
+                                    AutomationProperties.Name="Bật bộ profile Bunny Hop"
+                                    AutomationProperties.HelpText="Chỉ arm bộ lắng nghe phím profile. Nút này không tự phát Space, A/D hoặc chuột; combo chỉ chạy trong CS2 khi bạn giữ phím kích hoạt của một profile."
                                     Command="{Binding StartCommand}"
                                     Visibility="{Binding IsIdle, Converter={StaticResource BoolToVisibility}}">
                                 <StackPanel Orientation="Horizontal">
                                     <TextBlock Text="&#xE768;" FontFamily="{StaticResource Font.Icons}"
                                                FontSize="12" VerticalAlignment="Center" />
-                                    <TextBlock Text="Bắt đầu" Margin="8,0,0,0" VerticalAlignment="Center" />
+                                    <TextBlock Text="Bật bộ profile" Margin="8,0,0,0" VerticalAlignment="Center" />
                                 </StackPanel>
                             </Button>
                             <Button Style="{StaticResource DangerButton}"
-                                    Height="40" MinWidth="132"
-                                    AutomationProperties.Name="Dừng Bunny Hop"
+                                    Height="40" MinWidth="158"
+                                    AutomationProperties.Name="Tắt bộ profile Bunny Hop"
+                                    AutomationProperties.HelpText="Tắt listener và nhả an toàn mọi Space, A/D hoặc mouse đang do profile hiện tại điều khiển."
                                     Command="{Binding StopCommand}"
                                     Visibility="{Binding IsRunning, Converter={StaticResource BoolToVisibility}}">
                                 <StackPanel Orientation="Horizontal">
                                     <TextBlock Text="&#xE71A;" FontFamily="{StaticResource Font.Icons}"
                                                FontSize="12" VerticalAlignment="Center" />
-                                    <TextBlock Text="Dừng lại" Margin="8,0,0,0" VerticalAlignment="Center" />
+                                    <TextBlock Text="Tắt bộ profile" Margin="8,0,0,0" VerticalAlignment="Center" />
                                 </StackPanel>
                             </Button>
                         </Grid>
@@ -93,74 +94,264 @@
                 </Grid>
             </Border>
 
-            <!-- ===== CẤU HÌNH ===== -->
+            <!-- ===== BỘ PROFILE ===== -->
             <Border Style="{StaticResource Card}" Margin="0,14,0,0">
                 <StackPanel>
-                    <TextBlock Style="{StaticResource H2}" Text="Cấu hình nhịp nhảy" />
-                    <TextBlock Style="{StaticResource Body}" Margin="0,4,0,14"
-                               Text="Chọn nhịp và phím bạn muốn giữ. Các tùy chọn sẽ được khóa trong khi phiên đang chạy." />
+                    <TextBlock Style="{StaticResource H2}" Text="Bộ profile Auto Combo" />
+                    <TextBlock Style="{StaticResource Body}"
+                               Margin="0,4,0,5"
+                               TextWrapping="Wrap"
+                               Text="Mỗi profile lưu một cấu hình Auto Combo và bắt buộc có phím giữ riêng. Bật bộ profile chỉ arm listener; không profile nào được giữ thì tool không phát input." />
+                    <TextBlock Style="{StaticResource Caption}"
+                               Margin="0,0,0,15"
+                               TextWrapping="Wrap"
+                               Text="Nếu bạn giữ nhiều phím cùng lúc, profile có phím được nhấn gần nhất sẽ chạy. Khi thả phím đó, tool quay về profile còn đang được giữ. Không thể gán trùng phím giữa các profile." />
 
                     <Grid>
                         <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="330" />
                             <ColumnDefinition Width="22" />
                             <ColumnDefinition Width="*" />
                         </Grid.ColumnDefinitions>
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto" />
-                            <RowDefinition Height="Auto" />
-                        </Grid.RowDefinitions>
 
+                        <!-- Danh sách profile -->
                         <StackPanel>
-                            <TextBlock Style="{StaticResource Caption}" Text="Nhịp lệnh" Margin="2,0,0,6" />
-                            <ComboBox ItemsSource="{Binding CadenceOptions}"
-                                      SelectedItem="{Binding SelectedCadence}"
-                                      DisplayMemberPath="Name"
-                                      IsEnabled="{Binding IsIdle}" />
-                            <TextBlock Style="{StaticResource Caption}"
-                                       Margin="2,7,0,0"
-                                       Text="{Binding SelectedCadence.Description}" />
+                            <Grid Margin="2,0,0,7">
+                                <TextBlock Style="{StaticResource Caption}"
+                                           FontWeight="SemiBold"
+                                           Text="PROFILE" />
+                                <TextBlock HorizontalAlignment="Right"
+                                           Style="{StaticResource Caption}"
+                                           Text="CHỌN ĐỂ SỬA" />
+                            </Grid>
+
+                            <ListBox Style="{StaticResource PresetList}"
+                                     MinHeight="116"
+                                     MaxHeight="260"
+                                     ItemsSource="{Binding ComboProfiles}"
+                                     SelectedItem="{Binding SelectedComboProfile}"
+                                     IsEnabled="{Binding IsIdle}"
+                                     AutomationProperties.Name="Danh sách profile Auto Combo">
+                                <ListBox.ItemsPanel>
+                                    <ItemsPanelTemplate>
+                                        <StackPanel />
+                                    </ItemsPanelTemplate>
+                                </ListBox.ItemsPanel>
+                                <ListBox.ItemTemplate>
+                                    <DataTemplate>
+                                        <Grid MinHeight="66">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel VerticalAlignment="Center">
+                                                <TextBlock Foreground="{StaticResource Brush.Text}"
+                                                           FontSize="13"
+                                                           FontWeight="SemiBold"
+                                                           Text="{Binding Name}"
+                                                           TextTrimming="CharacterEllipsis" />
+                                                <TextBlock Margin="0,5,0,0"
+                                                           Foreground="{StaticResource Brush.TextMuted}"
+                                                           FontFamily="{StaticResource Font.Mono}"
+                                                           FontSize="10.5"
+                                                           Text="{Binding Summary}"
+                                                           TextWrapping="Wrap" />
+                                            </StackPanel>
+                                            <Border Grid.Column="1"
+                                                    Margin="12,0,0,0"
+                                                    Padding="8,4"
+                                                    VerticalAlignment="Top"
+                                                    Background="#FF142A1E"
+                                                    BorderBrush="#FF2E5C43"
+                                                    BorderThickness="1"
+                                                    CornerRadius="6">
+                                                <TextBlock Foreground="{StaticResource Brush.Success}"
+                                                           FontFamily="{StaticResource Font.Mono}"
+                                                           FontSize="10.5"
+                                                           FontWeight="SemiBold"
+                                                           Text="{Binding ActivationKeyName}" />
+                                            </Border>
+                                        </Grid>
+                                    </DataTemplate>
+                                </ListBox.ItemTemplate>
+                            </ListBox>
+
+                            <Grid Margin="0,10,10,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="10" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Button Style="{StaticResource AccentButton}"
+                                        Height="34"
+                                        Padding="12,0"
+                                        Command="{Binding AddProfileCommand}"
+                                        IsEnabled="{Binding CanAddProfile}"
+                                        AutomationProperties.Name="Thêm profile Auto Combo"
+                                        AutomationProperties.HelpText="Tạo profile mới với một phím kích hoạt chưa được profile khác sử dụng."
+                                        Content="+  Thêm" />
+                                <Button Grid.Column="2"
+                                        Style="{StaticResource GhostButton}"
+                                        Height="34"
+                                        Padding="12,0"
+                                        Command="{Binding DeleteProfileCommand}"
+                                        IsEnabled="{Binding CanDeleteProfile}"
+                                        AutomationProperties.Name="Xóa profile Auto Combo đang chọn"
+                                        Content="Xóa" />
+                            </Grid>
                         </StackPanel>
 
-                        <StackPanel Grid.Column="2">
-                            <TextBlock Style="{StaticResource Caption}" Text="Phím giữ để kích hoạt" Margin="2,0,0,6" />
-                            <ComboBox ItemsSource="{Binding ActivationKeyOptions}"
-                                      SelectedItem="{Binding SelectedActivationKey}"
-                                      DisplayMemberPath="Name"
-                                      IsEnabled="{Binding IsIdle}" />
-                            <TextBlock Style="{StaticResource Caption}"
-                                       Margin="2,7,0,0"
-                                       Text="{Binding SelectedActivationKey.Description}" />
-                        </StackPanel>
+                        <!-- Editor profile -->
+                        <Border Grid.Column="2"
+                                Padding="16,14"
+                                Background="#FF111923"
+                                BorderBrush="#FF283647"
+                                BorderThickness="1"
+                                CornerRadius="10">
+                            <Grid>
+                                <StackPanel Visibility="{Binding HasSelectedProfile, Converter={StaticResource BoolToVisibility}}">
+                                    <TextBlock Style="{StaticResource Caption}"
+                                               FontWeight="SemiBold"
+                                               Text="CẤU HÌNH PROFILE ĐANG CHỌN" />
 
-                        <StackPanel Grid.Row="1" Grid.ColumnSpan="3" Margin="0,18,0,0">
-                            <TextBlock Foreground="{StaticResource Brush.Success}"
-                                       FontSize="13"
-                                       FontWeight="SemiBold"
-                                       Text="✓ Bảo vệ foreground luôn bật" />
-                            <TextBlock Style="{StaticResource Caption}" Margin="2,8,0,0"
-                                       Text="Tool tự nhả Space/A/D và ngừng phát chuột ngay khi bạn Alt+Tab sang ứng dụng khác." />
-                            <CheckBox Style="{StaticResource ToggleSwitch}"
-                                      Margin="0,16,0,0"
-                                      IsChecked="{Binding BunnyHopOverlayEnabled}"
-                                      AutomationProperties.Name="Hiện overlay Bunny Hop trong CS2"
-                                      AutomationProperties.HelpText="Mặc định tắt. Khi phiên Bunny Hop đang chạy và CS2 ở foreground, hiện cấu hình cùng trạng thái Auto Combo trong overlay không nhận focus và click xuyên qua."
-                                      Content="Hiện overlay trạng thái trong CS2" />
-                            <TextBlock Style="{StaticResource Caption}"
-                                       Margin="52,8,0,0"
-                                       TextWrapping="Wrap"
-                                       Text="Mặc định tắt. Overlay chỉ hiện khi phiên đang chạy và CS2 ở foreground; cửa sổ luôn no-activate, click-through và tự ẩn khi Alt+Tab hoặc dừng phiên." />
-                        </StackPanel>
+                                    <TextBlock Style="{StaticResource Caption}"
+                                               Margin="2,12,0,6"
+                                               Text="TÊN PROFILE" />
+                                    <TextBox Style="{StaticResource DarkTextBox}"
+                                             IsEnabled="{Binding IsIdle}"
+                                             MaxLength="48"
+                                             AutomationProperties.Name="Tên profile Auto Combo"
+                                             Text="{Binding SelectedProfileName, Mode=TwoWay}" />
+
+                                    <Grid Margin="0,13,0,0">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="16" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+
+                                        <StackPanel>
+                                            <TextBlock Style="{StaticResource Caption}"
+                                                       Margin="2,0,0,6"
+                                                       Text="PHÍM GIỮ KÍCH HOẠT" />
+                                            <ComboBox ItemsSource="{Binding AvailableActivationKeyOptions}"
+                                                      SelectedItem="{Binding SelectedActivationKey}"
+                                                      DisplayMemberPath="Name"
+                                                      IsEnabled="{Binding IsIdle}"
+                                                      AutomationProperties.Name="Phím giữ của profile"
+                                                      AutomationProperties.HelpText="Danh sách chỉ gồm phím hiện tại và các phím chưa được profile khác sử dụng; không cho phép trùng key." />
+                                            <TextBlock Style="{StaticResource Caption}"
+                                                       Margin="2,7,0,0"
+                                                       TextWrapping="Wrap"
+                                                       Text="{Binding SelectedActivationKey.Description}" />
+                                        </StackPanel>
+
+                                        <StackPanel Grid.Column="2">
+                                            <TextBlock Style="{StaticResource Caption}"
+                                                       Margin="2,0,0,6"
+                                                       Text="NHỊP LỆNH" />
+                                            <ComboBox ItemsSource="{Binding CadenceOptions}"
+                                                      SelectedItem="{Binding SelectedCadence}"
+                                                      DisplayMemberPath="Name"
+                                                      IsEnabled="{Binding IsIdle}"
+                                                      AutomationProperties.Name="Nhịp lệnh của profile" />
+                                            <TextBlock Style="{StaticResource Caption}"
+                                                       Margin="2,7,0,0"
+                                                       TextWrapping="Wrap"
+                                                       Text="{Binding SelectedCadence.Description}" />
+                                        </StackPanel>
+                                    </Grid>
+
+                                    <!-- Lưu thủ công: settings.json vẫn tự ghi, nút này thêm bản sao lưu có dấu thời gian. -->
+                                    <Border Height="1" Margin="0,15,0,13" Background="#6653657B" />
+
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="14" />
+                                            <ColumnDefinition Width="*" />
+                                        </Grid.ColumnDefinitions>
+
+                                        <Button Style="{StaticResource AccentButton}"
+                                                Height="34"
+                                                Padding="16,0"
+                                                VerticalAlignment="Top"
+                                                Command="{Binding SaveProfileCommand}"
+                                                IsEnabled="{Binding CanSaveProfile}"
+                                                AutomationProperties.Name="Lưu và sao lưu cấu hình profile Auto Combo"
+                                                AutomationProperties.HelpText="Chốt cấu hình profile đang chọn vào settings.json và ghi thêm một bản sao lưu có dấu thời gian trong thư mục backups. Sao lưu được cả khi bộ profile đang chạy."
+                                                Content="Lưu &amp; sao lưu" />
+
+                                        <StackPanel Grid.Column="2" VerticalAlignment="Center">
+                                            <TextBlock Foreground="{StaticResource Brush.Warning}"
+                                                       FontSize="11.5"
+                                                       FontWeight="SemiBold"
+                                                       Margin="0,0,0,4"
+                                                       TextWrapping="Wrap"
+                                                       Text="● Có thay đổi chưa sao lưu"
+                                                       Visibility="{Binding HasUnsavedProfileChanges, Converter={StaticResource BoolToVisibility}}" />
+                                            <TextBlock Style="{StaticResource Caption}"
+                                                       TextWrapping="Wrap"
+                                                       Text="{Binding ProfileSaveStatus}" />
+                                        </StackPanel>
+                                    </Grid>
+                                </StackPanel>
+
+                                <TextBlock TextWrapping="Wrap"
+                                           TextAlignment="Center"
+                                           HorizontalAlignment="Center"
+                                           VerticalAlignment="Center"
+                                           MaxWidth="300"
+                                           Text="Chưa có profile. Bấm Thêm để tạo cấu hình Auto Combo đầu tiên.">
+                                    <TextBlock.Style>
+                                        <Style TargetType="TextBlock" BasedOn="{StaticResource Caption}">
+                                            <Setter Property="Visibility" Value="Collapsed" />
+                                            <Style.Triggers>
+                                                <DataTrigger Binding="{Binding HasSelectedProfile}" Value="False">
+                                                    <Setter Property="Visibility" Value="Visible" />
+                                                </DataTrigger>
+                                            </Style.Triggers>
+                                        </Style>
+                                    </TextBlock.Style>
+                                </TextBlock>
+                            </Grid>
+                        </Border>
                     </Grid>
+
+                    <Border Height="1" Margin="0,18,0,16" Background="#6653657B" />
+
+                    <!-- Overlay là cấu hình toàn cục của bộ profile. -->
+                    <StackPanel>
+                        <TextBlock Foreground="{StaticResource Brush.Success}"
+                                   FontSize="13"
+                                   FontWeight="SemiBold"
+                                   Text="✓ Bảo vệ foreground luôn bật" />
+                        <TextBlock Style="{StaticResource Caption}"
+                                   Margin="2,8,0,0"
+                                   TextWrapping="Wrap"
+                                   Text="Tool tự nhả Space/A/D và ngừng phát chuột ngay khi bạn Alt+Tab sang ứng dụng khác." />
+                        <CheckBox Style="{StaticResource ToggleSwitch}"
+                                  Margin="0,16,0,0"
+                                  IsChecked="{Binding BunnyHopOverlayEnabled}"
+                                  AutomationProperties.Name="Hiện overlay Bunny Hop trong CS2"
+                                  AutomationProperties.HelpText="Mặc định tắt. Overlay chỉ hiện tên profile đang active và các metric memory luôn được đọc khi bộ profile đã arm; không nhận focus hoặc click."
+                                  Content="Hiện overlay trạng thái trong CS2" />
+                        <TextBlock Style="{StaticResource Caption}"
+                                   Margin="52,8,0,0"
+                                   TextWrapping="Wrap"
+                                   Text="Overlay là tùy chọn chung của bộ profile. Nó chỉ hiện tên profile đang active (hoặc trạng thái chưa có profile active) cùng telemetry memory; không liệt kê chi tiết config. Reader tiếp tục lấy metric khi listener đang arm dù combo chưa chạy. Overlay luôn no-activate, click-through và tự ẩn khi Alt+Tab hoặc tắt bộ profile." />
+                    </StackPanel>
                 </StackPanel>
             </Border>
 
             <!-- ===== MOVEMENT NÂNG CAO ===== -->
-            <Border Style="{StaticResource Card}" Margin="0,14,0,0">
+            <Border Style="{StaticResource Card}"
+                    Margin="0,14,0,0"
+                    Visibility="{Binding HasSelectedProfile, Converter={StaticResource BoolToVisibility}}">
                 <StackPanel>
-                    <TextBlock Style="{StaticResource H2}" Text="Movement nâng cao" />
+                    <TextBlock Style="{StaticResource H2}" Text="Cấu hình Auto Combo của profile" />
                     <TextBlock Style="{StaticResource Body}" Margin="0,4,0,14"
-                               Text="Auto-strafe độc lập và auto combo loại trừ nhau. Auto Combo có hai cơ chế điều khiển: quỹ đạo dự đoán cũ là mặc định; read memory là lựa chọn thứ hai. Quan sát tiếp đất vẫn là tùy chọn độc lập." />
+                               Text="Các thiết lập dưới đây thuộc profile đang chọn và được khóa khi bộ profile đang bật. Quỹ đạo dự đoán cũ vẫn là cơ chế mặc định; adaptive read memory là lựa chọn thứ hai." />
 
                     <Border Background="#FF171428"
                             BorderBrush="#FF5B4B91"
@@ -169,18 +360,21 @@
                             Padding="16,14"
                             Margin="0,0,0,14">
                         <StackPanel>
-                            <CheckBox Style="{StaticResource ToggleSwitch}"
-                                      AutomationProperties.Name="Bật auto combo đường thẳng bằng Space, A/D và chuột"
-                                      AutomationProperties.HelpText="Cơ chế mặc định tạo cung S dự đoán như trước. Option adaptive read memory dùng velocity XYZ, view yaw, stamina, bề mặt tiếp xúc hiện tại và command tick để điều khiển đồng bộ cả A/D lẫn mouse, rồi tự fallback về cơ chế cũ nếu filter hoặc controller chưa đủ tin cậy. Có thể bật tùy chọn con để tạm điều khiển hướng combo bằng chuột vật lý. Chỉ dùng offline, Practice, private hoặc community server cho phép; Valve official có thể kick movement automation."
-                                      IsChecked="{Binding AutoStraightComboEnabled}"
-                                      IsEnabled="{Binding IsIdle}"
-                                      Content="Auto combo đường thẳng · Space + A/D + chuột" />
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="&#xE768;"
+                                           FontFamily="{StaticResource Font.Icons}"
+                                           FontSize="14"
+                                           Foreground="{StaticResource Brush.Accent}"
+                                           Margin="0,1,9,0" />
+                                <TextBlock Style="{StaticResource H2}"
+                                           Text="Auto Combo · Space + A/D + chuột" />
+                            </StackPanel>
                             <TextBlock Style="{StaticResource Caption}"
-                                       Margin="52,8,0,0"
+                                       Margin="23,8,0,0"
                                        TextWrapping="Wrap"
-                                       Text="Lấy đà bằng W rồi thả W. Planner mặc định ghép A/D với các chu kỳ S 512–768 ms và khóa yaw tối đa 48°/s sau khi hiệu chỉnh sensitivity. Cơ chế thứ hai dùng adaptive read-memory để quyết định cả A/D + mouse theo telemetry đã lọc, luôn có fallback an toàn." />
+                                       Text="Auto Combo là cấu hình của profile, không phải công tắc kích hoạt. Sau khi bật bộ profile, chỉ giữ phím của profile này mới phát input. Lấy đà bằng W rồi thả W; planner ghép A/D với chu kỳ S và giới hạn yaw sau khi hiệu chỉnh sensitivity." />
 
-                            <Grid Margin="52,12,0,0">
+                            <Grid Margin="23,14,0,0">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="280" />
                                     <ColumnDefinition Width="18" />
@@ -245,7 +439,7 @@
                                               IsChecked="{Binding StraightComboSensitivityConfirmed}"
                                               IsEnabled="{Binding IsIdle}"
                                               AutomationProperties.Name="Xác nhận sensitivity CS2 và m_yaw 0.022"
-                                              AutomationProperties.HelpText="Xác nhận sensitivity phía trên khớp CS2 và m_yaw vẫn là 0.022. Khi bật quỹ đạo tạo đà, bạn phải xác nhận trước khi bấm Bắt đầu."
+                                              AutomationProperties.HelpText="Xác nhận sensitivity phía trên khớp CS2 và m_yaw vẫn là 0.022. Profile phải được xác nhận trước khi bật bộ profile."
                                               Content="Đã khớp sensitivity + m_yaw 0.022" />
                                 </StackPanel>
 
@@ -277,38 +471,7 @@
                     </Border>
 
                     <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="14" />
-                            <ColumnDefinition Width="*" />
-                        </Grid.ColumnDefinitions>
-
-                        <Border Background="#FF111923"
-                                BorderBrush="#FF283647"
-                                BorderThickness="1"
-                                CornerRadius="10"
-                                Padding="16,14">
-                            <StackPanel>
-                                <CheckBox Style="{StaticResource ToggleSwitch}"
-                                          IsChecked="{Binding AutoStrafeEnabled}"
-                                          IsEnabled="{Binding IsIdle}"
-                                          AutomationProperties.Name="Bật auto-strafe độc lập theo chuột"
-                                          AutomationProperties.HelpText="Chế độ bán tự động độc lập với auto combo: lia trái ghép A, lia phải ghép D; tool không tự xoay camera."
-                                          Content="Auto-strafe theo chuột" />
-                                <TextBlock Style="{StaticResource Caption}"
-                                           Margin="52,8,0,0"
-                                           TextWrapping="Wrap"
-                                           Text="Chế độ bán tự động: bạn thả W và tự lia chuột. Tool chỉ ghép chuột trái + A, chuột phải + D; không tự xoay camera và không gửi W-UP." />
-                                <TextBlock Margin="52,10,0,0"
-                                           Foreground="{StaticResource Brush.Accent}"
-                                           FontFamily="{StaticResource Font.Mono}"
-                                           FontSize="12"
-                                           Text="{Binding AutoStrafeStatus}" />
-                            </StackPanel>
-                        </Border>
-
-                        <Border Grid.Column="2"
-                                Background="#FF17160F"
+                        <Border Background="#FF17160F"
                                 BorderBrush="#FF4F4623"
                                 BorderThickness="1"
                                 CornerRadius="10"
@@ -385,7 +548,7 @@
                     <StackPanel>
                         <TextBlock Style="{StaticResource H2}" Text="Cách dùng" />
                         <TextBlock Style="{StaticResource Body}" Margin="0,7,0,0"
-                                   Text="1. Bảo đảm Jump bind với Space; nếu dùng quỹ đạo tạo đà, nhập đúng sensitivity và xác nhận m_yaw 0.022.&#x0a;2. Bấm Bắt đầu, lấy đà bằng W và giữ phím kích hoạt.&#x0a;3. Thả W để strafe bắt đầu. Với combo mặc định, giữ chuột ổn định; nếu đã bật rẽ theo chuột, lia trái/phải để điều khiển hướng rồi dừng lia cho cung S tự nối lại." />
+                                   Text="1. Tạo profile, đặt tên, chọn một phím giữ không trùng và hoàn tất cấu hình sensitivity/m_yaw.&#x0a;2. Bấm Bật bộ profile; lúc này tool chỉ lắng nghe và chưa phát input.&#x0a;3. Trong CS2, lấy đà bằng W rồi giữ phím profile và thả W để combo chạy. Nếu giữ nhiều phím, profile có phím nhấn gần nhất được ưu tiên; thả nó để quay về profile còn giữ." />
                     </StackPanel>
                 </Border>
 

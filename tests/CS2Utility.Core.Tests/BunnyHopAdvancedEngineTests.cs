@@ -892,6 +892,55 @@ public sealed class BunnyHopAdvancedEngineTests
     }
 
     [Fact]
+    public async Task StraightCombo_ContinuousTelemetryDoesNotChangePredictedTrajectoryInputs()
+    {
+        var baseline = await CaptureTraceAsync(readMemoryContinuously: false);
+        var monitored = await CaptureTraceAsync(readMemoryContinuously: true);
+
+        Assert.Equal(baseline.Trace, monitored.Trace);
+        Assert.Equal(0, baseline.AnalyzeCount);
+        Assert.True(monitored.AnalyzeCount > 0);
+        return;
+
+        static async Task<(
+            (MovementKeys Movement, int DeltaX)[] Trace,
+            int AnalyzeCount)> CaptureTraceAsync(bool readMemoryContinuously)
+        {
+            var input = new FakeInputState
+            {
+                ActivationKeyDown = true,
+                Cs2Foreground = true,
+            };
+            var movement = new RecordingMovementSender();
+            var visual = new FakeVisualLandingEstimator(() => VisualLandingObservation.Unknown(
+                Stopwatch.GetTimestamp(),
+                isSupported: true,
+                isValid: true,
+                "continuous-monitor-test",
+                new GameMovementTelemetry(280d, 25d, viewYawDegrees: 3d)));
+            var engine = CreateEngine(
+                input,
+                new RecordingJumpSender(),
+                movement,
+                new FakeMouseDeltaSource(),
+                visual);
+            using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+            var options = StraightComboOptions() with
+            {
+                ReadMemoryTelemetryContinuously = readMemoryContinuously,
+                StraightComboControlMode = StraightComboControlMode.PredictedTrajectory,
+                UseVisualLandingEstimate = false,
+            };
+
+            var session = engine.RunAsync(options, new UpdateRecorder(), cancellation.Token);
+            await WaitUntilAsync(() => movement.ComboSteps.Count >= 20);
+            await cancellation.CancelAsync();
+            Assert.Equal(BunnyHopOutcome.Stopped, await session);
+            return (movement.ComboSteps.Take(20).ToArray(), visual.AnalyzeCount);
+        }
+    }
+
+    [Fact]
     public async Task StraightCombo_MemoryFeedbackReadsTelemetryWithoutLandingAssistAndBecomesActive()
     {
         var input = new FakeInputState

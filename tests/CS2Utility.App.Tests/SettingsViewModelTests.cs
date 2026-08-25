@@ -11,12 +11,21 @@ internal sealed class FakeAppSettingsStore : IAppSettingsStore
 
     public int SaveCount { get; private set; }
 
+    public int BackupCount { get; private set; }
+
     public AppSettings Load() => Current;
 
     public void Save(AppSettings settings)
     {
         Current = settings;
         SaveCount++;
+    }
+
+    public string? SaveBackup(AppSettings settings)
+    {
+        Current = settings;
+        BackupCount++;
+        return $"settings-backup-{BackupCount}.json";
     }
 }
 

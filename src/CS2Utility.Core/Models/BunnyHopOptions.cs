@@ -3,8 +3,14 @@ namespace CS2Utility.Core.Models;
 /// <summary>Phím người dùng giữ để bật nhịp bunny hop.</summary>
 public enum BunnyHopActivationKey
 {
+    MiddleMouse = 0x04,
     Mouse4 = 0x05,
     Mouse5 = 0x06,
+    C = 0x43,
+    V = 0x56,
+    X = 0x58,
+    LeftShift = 0xA0,
+    LeftAlt = 0xA4,
 }
 
 /// <summary>Chế độ điều khiển air-strafe của một phiên Bunny Hop.</summary>
@@ -46,6 +52,13 @@ public sealed record BunnyHopOptions
 
     /// <summary>Không phát Space khi người dùng đã Alt+Tab khỏi CS2.</summary>
     public bool RequireCs2Foreground { get; init; } = true;
+
+    /// <summary>
+    /// Duy trì reader telemetry khi phiên đang hoạt động ngay cả khi config không
+    /// dùng landing/controller/terrain. Chỉ ảnh hưởng quan sát và overlay; không được
+    /// phép thay đổi nhịp Space hoặc quyết định A/D + mouse.
+    /// </summary>
+    public bool ReadMemoryTelemetryContinuously { get; init; }
 
     /// <summary>Chọn theo chuột vật lý hoặc tự phát cả A/D và chuột cho đường thẳng.</summary>
     public BunnyHopStrafeMode StrafeMode

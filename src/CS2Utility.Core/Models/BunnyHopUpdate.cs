@@ -75,6 +75,19 @@ public sealed record BunnyHopUpdate
 {
     public required BunnyHopPhase Phase { get; init; }
 
+    /// <summary>Profile Auto Combo đang sở hữu input; null khi phiên chỉ đang được arm.</summary>
+    public Guid? ActiveProfileId { get; init; }
+
+    public string? ActiveProfileName { get; init; }
+
+    public BunnyHopActivationKey? ActiveProfileActivationKey { get; init; }
+
+    /// <summary>Số profile bất biến đã được arm cho phiên hiện tại.</summary>
+    public int ConfiguredProfileCount { get; init; }
+
+    /// <summary>Tăng đơn điệu sau mỗi lần đổi profile sở hữu input.</summary>
+    public long ProfileSwitchSequence { get; init; }
+
     public long JumpCount { get; init; }
 
     public bool IsActivationKeyDown { get; init; }
@@ -111,9 +124,25 @@ public sealed record BunnyHopUpdate
     /// <summary>Reader có trả về telemetry chuyển động hợp lệ trong snapshot gần nhất.</summary>
     public bool IsMemoryTelemetryValid { get; init; }
 
+    /// <summary>Reader telemetry nền đang được arm, kể cả khi chưa có profile chạy.</summary>
+    public bool IsMemoryTelemetryMonitorActive { get; init; }
+
+    /// <summary>Timestamp đơn điệu của raw/filtered memory snapshot gần nhất.</summary>
+    public long MemoryTelemetryTimestamp { get; init; }
+
     public double MemoryHorizontalSpeed { get; init; }
 
     public double MemoryVerticalVelocity { get; init; }
+
+    public double MemoryVelocityX { get; init; }
+
+    public double MemoryVelocityY { get; init; }
+
+    public double MemoryViewYawDegrees { get; init; }
+
+    public double MemoryVelocityHeadingDegrees { get; init; }
+
+    public double MemoryHeadingErrorDegrees { get; init; }
 
     public double MemoryTelemetryConfidence { get; init; }
 

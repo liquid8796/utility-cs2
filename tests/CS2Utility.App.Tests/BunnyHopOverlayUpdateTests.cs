@@ -8,6 +8,112 @@ namespace CS2Utility.Tests;
 public sealed class BunnyHopOverlayUpdateTests
 {
     [Fact]
+    public void Presentation_ShowsIdleProfileListenerUntilAnActivationKeyIsHeld()
+    {
+        var timestamp = Stopwatch.GetTimestamp();
+        var presentation = BunnyHopOverlayPresentation.Create(
+            new BunnyHopOverlayUpdate
+            {
+                IsEnabled = true,
+                IsRunning = true,
+                ConfiguredProfileCount = 3,
+                ActivationKeyName = "Mouse 4",
+                CadenceMilliseconds = 8,
+                StatusTimestamp = timestamp,
+            },
+            timestamp);
+
+        Assert.Equal(["CHƯA CÓ PROFILE ACTIVE"], presentation.ConfigurationLines);
+    }
+
+    [Fact]
+    public void Presentation_ShowsActiveProfileNameKeyAndSwitchSequence()
+    {
+        var timestamp = Stopwatch.GetTimestamp();
+        var presentation = BunnyHopOverlayPresentation.Create(
+            new BunnyHopOverlayUpdate
+            {
+                ActiveProfileId = Guid.NewGuid(),
+                ActiveProfileName = "  Doorway route  ",
+                ActiveActivationKeyName = "Mouse 5",
+                ConfiguredProfileCount = 3,
+                ProfileSwitchSequence = 12,
+                ActivationKeyName = "Mouse 4",
+                CadenceMilliseconds = 6,
+                StatusTimestamp = timestamp,
+            },
+            timestamp);
+
+        Assert.Equal(["PROFILE ACTIVE · Doorway route"], presentation.ConfigurationLines);
+    }
+
+    [Fact]
+    public void Presentation_KeepsActiveProfileVisibleDuringAProfileCountTransition()
+    {
+        var timestamp = Stopwatch.GetTimestamp();
+        var presentation = BunnyHopOverlayPresentation.Create(
+            new BunnyHopOverlayUpdate
+            {
+                ActiveProfileId = Guid.NewGuid(),
+                ActiveProfileName = "Long jump",
+                ActiveActivationKeyName = "Mouse 4",
+                ConfiguredProfileCount = 0,
+                ProfileSwitchSequence = 1,
+                CadenceMilliseconds = 8,
+                StatusTimestamp = timestamp,
+            },
+            timestamp);
+
+        Assert.Equal(["PROFILE ACTIVE · Long jump"], presentation.ConfigurationLines);
+    }
+
+    [Fact]
+    public void Presentation_ProfileListenerShowsOnlyActiveNameAndAlwaysOnMemoryMetrics()
+    {
+        var timestamp = Stopwatch.GetTimestamp();
+        var presentation = BunnyHopOverlayPresentation.Create(
+            new BunnyHopOverlayUpdate
+            {
+                IsEnabled = true,
+                IsRunning = true,
+                ConfiguredProfileCount = 2,
+                IsMemoryTelemetryMonitorActive = true,
+                IsMemoryTelemetryValid = true,
+                MemoryHorizontalSpeed = 307.4d,
+                MemoryVelocityX = 301d,
+                MemoryVelocityY = -62d,
+                MemoryVerticalVelocity = 18d,
+                MemoryViewYawDegrees = 91.5d,
+                MemoryVelocityHeadingDegrees = 88.25d,
+                MemoryHeadingErrorDegrees = -3.25d,
+                HasMemoryEnvironmentTelemetry = true,
+                HasMemoryStaminaTelemetry = true,
+                MemoryStamina = 14.5d,
+                MemoryCommandTick = 812,
+                IsMemoryTickSynchronized = true,
+                MemoryTelemetryConfidence = 1d,
+                MemoryTickConfidence = 1d,
+                StatusTimestamp = timestamp,
+            },
+            timestamp);
+
+        Assert.Equal(["CHƯA CÓ PROFILE ACTIVE"], presentation.ConfigurationLines);
+        Assert.True(presentation.ShowAutoComboHealth);
+        Assert.False(presentation.UsesMemoryFeedback);
+        Assert.True(presentation.IsMemoryHealthy);
+        Assert.Contains("MONITOR ALWAYS-ON", presentation.MemoryPipelineText);
+        Assert.Contains("VEL 307 u/s", presentation.MemoryEnvironmentText);
+        Assert.Contains("VX +301", presentation.MemoryEnvironmentText);
+        Assert.Contains("VY -62", presentation.MemoryEnvironmentText);
+        Assert.Contains("VZ +18", presentation.MemoryEnvironmentText);
+        Assert.Contains("YAW +91.5°", presentation.MemoryEnvironmentText);
+        Assert.Contains("ANG +88.3°", presentation.MemoryEnvironmentText);
+        Assert.Contains("Δ -3.3°", presentation.MemoryEnvironmentText);
+        Assert.Contains("STAM 14.5", presentation.MemoryEnvironmentText);
+        Assert.Contains("CMD 812", presentation.MemoryEnvironmentText);
+    }
+
+    [Fact]
     public void Presentation_ShowsEnabledConfigurationAndFreshMemorySuccess()
     {
         var timestamp = Stopwatch.GetTimestamp();

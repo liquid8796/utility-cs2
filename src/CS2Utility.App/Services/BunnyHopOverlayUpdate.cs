@@ -15,6 +15,18 @@ public sealed record BunnyHopOverlayUpdate
 
     public bool IsCs2Foreground { get; init; }
 
+    /// <summary>Profile thực sự đang sở hữu phiên combo, không phải profile đang mở trong editor.</summary>
+    public Guid? ActiveProfileId { get; init; }
+
+    public string ActiveProfileName { get; init; } = string.Empty;
+
+    public string ActiveActivationKeyName { get; init; } = string.Empty;
+
+    public int ConfiguredProfileCount { get; init; }
+
+    /// <summary>Bộ đếm đơn điệu tăng sau mỗi lần một profile mới giành quyền chạy.</summary>
+    public long ProfileSwitchSequence { get; init; }
+
     public string ActivationKeyName { get; init; } = string.Empty;
 
     public double CadenceMilliseconds { get; init; }
@@ -74,6 +86,9 @@ public sealed record BunnyHopOverlayUpdate
 
     public bool IsMemoryTelemetryValid { get; init; }
 
+    /// <summary>Reader vẫn chạy khi listener được arm dù chưa có profile active.</summary>
+    public bool IsMemoryTelemetryMonitorActive { get; init; }
+
     public bool IsMemoryFeedbackActive { get; init; }
 
     public MemoryFeedbackState MemoryFeedbackState { get; init; }
@@ -84,7 +99,17 @@ public sealed record BunnyHopOverlayUpdate
 
     public double MemoryHorizontalSpeed { get; init; }
 
+    public double MemoryVelocityX { get; init; }
+
+    public double MemoryVelocityY { get; init; }
+
     public double MemoryVerticalVelocity { get; init; }
+
+    public double MemoryViewYawDegrees { get; init; }
+
+    public double MemoryVelocityHeadingDegrees { get; init; }
+
+    public double MemoryHeadingErrorDegrees { get; init; }
 
     public double MemoryTelemetryConfidence { get; init; }
 
@@ -141,12 +166,28 @@ internal sealed record BunnyHopOverlayPresentation(
         var age = GetStatusAge(update.StatusTimestamp, nowTimestamp);
         var statusIsFresh = age <= MaximumStatusAge;
 
-        var configurations = new List<string>
+        var configurations = new List<string>();
+        var hasActiveProfile = update.ActiveProfileId.HasValue;
+        var configuredProfileCount = Math.Max(0, update.ConfiguredProfileCount);
+        var isProfileListener = hasActiveProfile ||
+                                configuredProfileCount > 0 ||
+                                update.IsMemoryTelemetryMonitorActive;
+        if (isProfileListener && hasActiveProfile)
         {
-            $"Space · {update.CadenceMilliseconds:0} ms · giữ {update.ActivationKeyName}",
-        };
+            configurations.Add(
+                $"PROFILE ACTIVE · {NormalizeProfileName(update.ActiveProfileName)}");
+        }
+        else if (isProfileListener)
+        {
+            configurations.Add("CHƯA CÓ PROFILE ACTIVE");
+        }
+        else
+        {
+            // Bridge cho consumer cũ chưa biết profile.
+            configurations.Add($"Space · {update.CadenceMilliseconds:0} ms · giữ {update.ActivationKeyName}");
+        }
 
-        if (update.AutoComboEnabled)
+        if (!isProfileListener && update.AutoComboEnabled)
         {
             var control = update.AutoComboControlMode == StraightComboControlMode.MemoryFeedback
                 ? "Adaptive memory · A/D + mouse"
@@ -159,12 +200,12 @@ internal sealed record BunnyHopOverlayPresentation(
                 configurations.Add("Rẽ theo chuột vật lý");
             }
         }
-        else if (update.AutoStrafeEnabled)
+        else if (!isProfileListener && update.AutoStrafeEnabled)
         {
             configurations.Add("Auto-strafe theo chuột");
         }
 
-        if (update.LandingObservationEnabled)
+        if (!isProfileListener && update.LandingObservationEnabled)
         {
             var landingHealth = !update.IsVisualLandingSupported
                 ? "UNSUPPORTED · nhịp cố định"
@@ -176,13 +217,13 @@ internal sealed record BunnyHopOverlayPresentation(
             configurations.Add($"Căn nhịp on-ground · {landingHealth}");
         }
 
-        if (update.LandingObservationEnabled && update.SideObstacleAvoidanceEnabled)
+        if (!isProfileListener && update.LandingObservationEnabled && update.SideObstacleAvoidanceEnabled)
         {
             configurations.Add(
                 $"Vật cản L/R · {BuildSideObstacleStatus(update, statusIsFresh)}");
         }
 
-        if (update.LandingObservationEnabled && update.LowHeadroomAvoidanceEnabled)
+        if (!isProfileListener && update.LandingObservationEnabled && update.LowHeadroomAvoidanceEnabled)
         {
             configurations.Add(
                 $"Khoảng hở cửa · {BuildLowHeadroomStatus(update, statusIsFresh)}");
@@ -190,16 +231,28 @@ internal sealed record BunnyHopOverlayPresentation(
 
         var usesMemoryFeedback = update.AutoComboEnabled &&
                                  update.AutoComboControlMode == StraightComboControlMode.MemoryFeedback;
+        var memoryMonitoringEnabled = update.IsMemoryTelemetryMonitorActive || usesMemoryFeedback;
 
         string health;
         string pipeline;
         string confidenceTick;
         var healthy = false;
-        if (!usesMemoryFeedback)
+        if (!memoryMonitoringEnabled)
         {
             health = "READ MEMORY · KHÔNG DÙNG";
             pipeline = "READ OFF · FILTER — · CTRL LEGACY";
             confidenceTick = "CONF — · TICK — · cơ chế quỹ đạo dự đoán";
+        }
+        else if (!usesMemoryFeedback)
+        {
+            healthy = statusIsFresh && update.IsMemoryTelemetryValid;
+            health = healthy
+                ? $"READ MEMORY · LIVE · {update.MemoryHorizontalSpeed:0} u/s"
+                : "READ MEMORY · WAIT";
+            pipeline = healthy
+                ? "READ OK · MONITOR ALWAYS-ON"
+                : "READ WAIT · MONITOR ALWAYS-ON";
+            confidenceTick = BuildConfidenceTickText(update, age, statusIsFresh);
         }
         else if (update.MemoryFeedbackState == MemoryFeedbackState.WaitingForHandoffAnchor)
         {
@@ -259,20 +312,20 @@ internal sealed record BunnyHopOverlayPresentation(
         // Keep the telemetry rows structurally stable while the reader is attaching,
         // warming up, or temporarily stale.  Hiding the rows made READ WAIT look as
         // though the feature (and its individual signals) had disappeared entirely.
-        var environment = BuildEnvironmentText(update, usesMemoryFeedback, statusIsFresh);
+        var environment = BuildEnvironmentText(update, memoryMonitoringEnabled, statusIsFresh);
 
         return new BunnyHopOverlayPresentation(
             "BUNNY HOP · LIVE",
             $"{update.JumpCount:N0} NHỊP",
             update.ActivityText,
             configurations,
-            update.AutoComboEnabled,
+            memoryMonitoringEnabled,
             usesMemoryFeedback,
             healthy,
             health,
             pipeline,
             confidenceTick,
-            usesMemoryFeedback,
+            memoryMonitoringEnabled,
             environment);
     }
 
@@ -328,10 +381,10 @@ internal sealed record BunnyHopOverlayPresentation(
 
     private static string BuildEnvironmentText(
         BunnyHopOverlayUpdate update,
-        bool usesMemoryFeedback,
+        bool showMemoryMetrics,
         bool statusIsFresh)
     {
-        if (!usesMemoryFeedback)
+        if (!showMemoryMetrics)
         {
             return string.Empty;
         }
@@ -342,8 +395,23 @@ internal sealed record BunnyHopOverlayPresentation(
         var horizontalSpeed = hasTelemetrySample && double.IsFinite(update.MemoryHorizontalSpeed)
             ? $"{update.MemoryHorizontalSpeed:0} u/s"
             : "—";
-        var verticalVelocity = hasEnvironment && double.IsFinite(update.MemoryVerticalVelocity)
+        var velocityX = hasTelemetrySample && double.IsFinite(update.MemoryVelocityX)
+            ? update.MemoryVelocityX.ToString("+0;-0;0")
+            : "—";
+        var velocityY = hasTelemetrySample && double.IsFinite(update.MemoryVelocityY)
+            ? update.MemoryVelocityY.ToString("+0;-0;0")
+            : "—";
+        var verticalVelocity = hasTelemetrySample && double.IsFinite(update.MemoryVerticalVelocity)
             ? update.MemoryVerticalVelocity.ToString("+0;-0;0")
+            : "—";
+        var viewYaw = hasTelemetrySample && double.IsFinite(update.MemoryViewYawDegrees)
+            ? $"{update.MemoryViewYawDegrees:+0.0;-0.0;0.0}°"
+            : "—";
+        var velocityHeading = hasTelemetrySample && double.IsFinite(update.MemoryVelocityHeadingDegrees)
+            ? $"{update.MemoryVelocityHeadingDegrees:+0.0;-0.0;0.0}°"
+            : "—";
+        var headingError = hasTelemetrySample && double.IsFinite(update.MemoryHeadingErrorDegrees)
+            ? $"{update.MemoryHeadingErrorDegrees:+0.0;-0.0;0.0}°"
             : "—";
         var stamina = hasEnvironment &&
                       update.HasMemoryStaminaTelemetry &&
@@ -367,8 +435,9 @@ internal sealed record BunnyHopOverlayPresentation(
             ? commandTickValue.ToString()
             : "—";
 
-        return $"VEL {horizontalSpeed} · VZ {verticalVelocity} · STAM {stamina} · " +
-               $"CONTACT slope {slope} μ {friction} · CMD {commandTick}";
+        return $"VEL {horizontalSpeed} · VX {velocityX} · VY {velocityY} · VZ {verticalVelocity} · " +
+               $"YAW {viewYaw} · ANG {velocityHeading} · Δ {headingError} · " +
+               $"STAM {stamina} · CONTACT slope {slope} μ {friction} · CMD {commandTick}";
     }
 
     private static string BuildSideObstacleStatus(
@@ -458,6 +527,16 @@ internal sealed record BunnyHopOverlayPresentation(
             ? normalized
             : string.Concat(normalized.AsSpan(0, maximumLength - 1), "…");
     }
+
+    private static string NormalizeProfileName(string name) =>
+        string.IsNullOrWhiteSpace(name) ? "Profile" : name.Trim();
+
+    private static string NormalizeProfileKey(string activeKey, string fallbackKey) =>
+        !string.IsNullOrWhiteSpace(activeKey)
+            ? activeKey.Trim()
+            : !string.IsNullOrWhiteSpace(fallbackKey)
+                ? fallbackKey.Trim()
+                : "phím chưa xác định";
 
     private static string FormatConfidence(double confidence) =>
         double.IsFinite(confidence)

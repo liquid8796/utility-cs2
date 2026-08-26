@@ -397,7 +397,7 @@
                                     <TextBlock Style="{StaticResource Caption}" Text="QUỸ ĐẠO TẠO ĐÀ" Margin="2,16,0,6" />
                                     <ComboBox ItemsSource="{Binding StraightComboProfileOptions}"
                                               AutomationProperties.Name="Quỹ đạo tạo đà"
-                                              AutomationProperties.HelpText="Chọn chu kỳ cung S. Profile mặc định mở đầu bằng nửa cung 192 ms để bắt đầu từ tâm; sau đó mỗi phía A hoặc D kéo dài 384 ms. Tất cả profile đều giới hạn yaw 48 độ mỗi giây và phụ thuộc sensitivity đã hiệu chỉnh."
+                                              AutomationProperties.HelpText="Chọn chu kỳ cung S. Smooth mặc định giữ mỗi phía 384 ms; Siêu lướt x3 giữ 1152 ms. Adaptive memory xem x3 là ba cung con theo landing/Space và vẫn được quyền đảo sớm khi route/gain không còn an toàn. Tất cả profile giới hạn yaw 48 độ mỗi giây."
                                               SelectedItem="{Binding SelectedStraightComboProfile}"
                                               DisplayMemberPath="Name"
                                               IsEnabled="{Binding IsIdle}" />
@@ -536,75 +536,13 @@
                 </StackPanel>
             </Border>
 
-            <!-- ===== CÁCH DÙNG + AN TOÀN ===== -->
-            <Grid Margin="0,14,0,0">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="14" />
-                    <ColumnDefinition Width="*" />
-                </Grid.ColumnDefinitions>
-
-                <Border Style="{StaticResource Card}" Padding="18,16">
-                    <StackPanel>
-                        <TextBlock Style="{StaticResource H2}" Text="Cách dùng" />
-                        <TextBlock Style="{StaticResource Body}" Margin="0,7,0,0"
-                                   Text="1. Tạo profile, đặt tên, chọn một phím giữ không trùng và hoàn tất cấu hình sensitivity/m_yaw.&#x0a;2. Bấm Bật bộ profile; lúc này tool chỉ lắng nghe và chưa phát input.&#x0a;3. Trong CS2, lấy đà bằng W rồi giữ phím profile và thả W để combo chạy. Nếu giữ nhiều phím, profile có phím nhấn gần nhất được ưu tiên; thả nó để quay về profile còn giữ." />
-                    </StackPanel>
-                </Border>
-
-                <Border Grid.Column="2"
-                        Background="#FF2A2514"
-                        BorderBrush="#FF665425"
-                        BorderThickness="1"
-                        CornerRadius="12"
-                        Padding="18,16">
-                    <StackPanel>
-                        <StackPanel Orientation="Horizontal">
-                            <TextBlock Text="&#xE7BA;"
-                                       FontFamily="{StaticResource Font.Icons}"
-                                       Foreground="{StaticResource Brush.Warning}"
-                                       FontSize="15"
-                                       Margin="0,0,9,0" />
-                            <TextBlock Style="{StaticResource H2}" Text="Dùng có trách nhiệm" />
-                        </StackPanel>
-                        <TextBlock Margin="0,7,0,0"
-                                   Foreground="{StaticResource Brush.Warning}"
-                                   FontSize="12.5"
-                                   FontWeight="SemiBold"
-                                   TextWrapping="Wrap"
-                                   Text="Chỉ dùng OFFLINE / PRACTICE / PRIVATE / COMMUNITY SERVER CÓ CHO PHÉP. Server chính thức của Valve có thể kick vì movement automation; không dùng trong matchmaking chính thức." />
-                        <TextBlock Style="{StaticResource Caption}"
-                                   Margin="0,7,0,0"
-                                   TextWrapping="Wrap"
-                                   Text="Bạn phải kiểm tra luật server, điều khoản giải đấu và điều khoản nền tảng trước khi bật." />
-                    </StackPanel>
-                </Border>
-            </Grid>
-
-            <!-- ===== MINH BẠCH KỸ THUẬT ===== -->
-            <Border Margin="0,14,0,0"
-                    Background="#FF111B18"
-                    BorderBrush="#FF244A3A"
-                    BorderThickness="1"
-                    CornerRadius="10"
-                    Padding="14,11">
-                <Grid>
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="*" />
-                    </Grid.ColumnDefinitions>
-                    <TextBlock Text="&#xE73E;"
-                               FontFamily="{StaticResource Font.Icons}"
-                               FontSize="14"
-                               Foreground="{StaticResource Brush.Success}"
-                               Margin="0,1,10,0" />
-                    <TextBlock Grid.Column="1"
-                               Style="{StaticResource Caption}"
-                               TextWrapping="Wrap">
-                        <Run Text="Minh bạch kỹ thuật: " Foreground="{StaticResource Brush.Text}" FontWeight="SemiBold" />
-                        <Run Text="không inject DLL, không ghi memory và không sửa file game; tool dùng Raw Input khi bám chuột vật lý, mô phỏng scan code Space/A/D cùng relative mouse MOVE bằng SendInput. Khi bật quan sát địa hình hoặc chọn Auto Combo số 2, tool mở handle read-only tới cs2.exe để đọc local-player, on-ground, velocity XYZ, yaw và capability stamina/contact/tick nếu có. Hai option tránh va chạm đọc riêng console.log và static collision trong VPK; lỗi luôn fallback về nhịp/quỹ đạo cũ." />
-                    </TextBlock>
-                </Grid>
+            <!-- ===== CÁCH DÙNG ===== -->
+            <Border Style="{StaticResource Card}" Margin="0,14,0,0" Padding="18,16">
+                <StackPanel>
+                    <TextBlock Style="{StaticResource H2}" Text="Cách dùng" />
+                    <TextBlock Style="{StaticResource Body}" Margin="0,7,0,0"
+                               Text="1. Tạo profile, đặt tên, chọn một phím giữ không trùng và hoàn tất cấu hình sensitivity/m_yaw.&#x0a;2. Bấm Bật bộ profile; lúc này tool chỉ lắng nghe và chưa phát input.&#x0a;3. Trong CS2, lấy đà bằng W rồi giữ phím profile và thả W để combo chạy. Nếu giữ nhiều phím, profile có phím nhấn gần nhất được ưu tiên; thả nó để quay về profile còn giữ." />
+                </StackPanel>
             </Border>
 
             <Border Style="{StaticResource StatusBanner}">
